@@ -1,0 +1,13 @@
+import { sync, newState, Rpc, series } from './engine.js';
+import { writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
+const path = 'data/snapshot.json';
+mkdirSync('data', { recursive: true });
+const base = existsSync(path) && !process.argv.includes('--fresh') ? JSON.parse(readFileSync(path, 'utf8')) : newState();
+const rpc = new Rpc(['https://arb1.arbitrum.io/rpc', 'https://arbitrum.gateway.tenderly.co']);
+const t0 = Date.now();
+const s = await sync(base, { rpc, onProgress: (p) => process.stdout.write(`\r${p.cursor} / ${p.head}  ${(100 * p.done / p.total).toFixed(1)}%   `) });
+writeFileSync(path, JSON.stringify(s));
+console.log(`\ndone in ${((Date.now() - t0) / 1000).toFixed(1)}s head=${s.head.block} ${new Date(s.head.ts * 1000).toISOString()}`);
+console.log('totals', s.totals, 'addrs tracked', Object.keys(s.addr).length, 'risks', s.risks.length, 'seen', Object.keys(s.seen).length);
+const se = series(s); console.log('days', se.length, se[0].day, se.at(-1));
+console.log(JSON.stringify(s.risks.slice(0, 10), null, 1));

@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Aave StableVault 实时看板</title>
+<meta name="description" content="Aave USD Stable Vault（Arbitrum One）存款地址、存入、已执行提款、净流入与风险监控实时看板">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23257de0'/%3E%3Cpath d='M8 21l5-8 4 5 3-4 4 7' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+/* VOICE  calm, exact, newspaper graphics desk — numbers first, no ornaments
+   IDEA   a ledger page for one vault: every figure traceable to a block on Arbitrum
+   PICTURE the daily flow chart: deposits rise above the baseline, executed withdrawals hang below
+   COLOUR white page, ink #191919, deposits blue #257de0, withdrawals orange #f47230, net violet #6a4ce2; green/red only for change
+   TYPE   system sans, tabular figures in tables and axes
+   LAYOUT status strip → range row → KPI ledger → flow chart → addresses & cumulative → risk desk → daily table → method */
+:root{color-scheme:light;--bg:#f6f7f9;--card:#fff;--ink:#191919;--ink2:#5f6368;--ink3:#8a8f98;--line:#e7e7e7;--axis:#c2c2c2;--ring:rgba(11,11,11,.09);
+--dep:#257de0;--wd:#f47230;--net:#6a4ce2;--up:#006c10;--upbg:#e6f6e8;--down:#c62828;--downbg:#fdeaea;--warn:#8a5a00;--warnbg:#fff4d6;--accent:#257de0}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;overflow-x:clip}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:1240px;margin:0 auto;padding:0 max(16px,3vw)}
+header{background:#fff;border-bottom:1px solid var(--line)}
+.top{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;justify-content:space-between;padding:22px 0 16px}
+h1{font-size:clamp(22px,3.2vw,32px);line-height:1.1;margin:0;letter-spacing:-.01em;text-wrap:balance}
+.sub{color:var(--ink2);margin-top:6px;font-size:14px}
+.sub code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,.btn{font:inherit;font-size:14px;min-height:40px;padding:0 14px;border-radius:10px;border:1px solid var(--ring);background:#fff;color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+button:hover{background:#f2f4f7}button:focus-visible,.seg button:focus-visible,label.sw:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+button.primary{background:var(--ink);color:#fff;border-color:var(--ink)}button.primary:hover{background:#333}
+button[disabled]{opacity:.55;cursor:progress}
+.status{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:10px 0 14px;font-size:13.5px;color:var(--ink2)}
+.status b{color:var(--ink);font-weight:600}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-weight:600;font-size:13px;background:#eef1f5;color:var(--ink)}
+.pill i{width:8px;height:8px;border-radius:50%;background:currentColor;display:inline-block}
+.pill.ok{background:var(--upbg);color:var(--up)}.pill.sync{background:#e8f1fc;color:#1757ac}.pill.err{background:var(--downbg);color:var(--down)}.pill.stale{background:var(--warnbg);color:var(--warn)}
+.pill.sync i{animation:pulse 1s infinite}@keyframes pulse{50%{opacity:.25}}
+.progress{height:3px;background:transparent;position:relative;overflow:hidden}
+.progress>div{position:absolute;inset:0 auto 0 0;width:0;background:var(--dep);transition:width .3s}
+.banner{display:none;margin:14px 0 0;padding:10px 14px;border-radius:10px;background:var(--downbg);color:var(--down);font-size:14px}
+.banner.show{display:block}
+.controls{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;padding:18px 0 6px}
+.seg{display:inline-flex;background:#fff;border:1px solid var(--ring);border-radius:12px;padding:3px}
+.seg button{border:0;min-height:36px;border-radius:9px;padding:0 14px;background:transparent}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+label.sw{display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--ink2);cursor:pointer;min-height:40px}
+label.sw input{width:38px;height:22px;appearance:none;background:#cfd4dc;border-radius:999px;position:relative;margin:0;cursor:pointer;transition:background .2s}
+label.sw input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .2s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+label.sw input:checked{background:var(--up)}label.sw input:checked::after{left:19px}
+.note{font-size:13px;color:var(--ink3)}
+h2{font-size:19px;line-height:1.25;margin:0 0 4px}
+.sec{padding:14px 0}
+.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.kpi{background:var(--card);border-radius:14px;padding:14px 16px 12px;box-shadow:0 0 0 1px var(--ring);position:relative;transition:box-shadow .4s,background .4s}
+.kpi h3{margin:0;font-size:13.5px;font-weight:600;color:var(--ink2);display:flex;gap:6px;align-items:center}
+.kpi h3 .sw-k{width:10px;height:10px;border-radius:3px;flex:none}
+.kpi .v{font-size:clamp(22px,2.6vw,30px);font-weight:700;line-height:1.15;margin-top:6px;letter-spacing:-.01em;white-space:nowrap}
+.kpi .m{font-size:12.5px;color:var(--ink3);margin-top:2px;min-height:1.4em}
+.kpi .cum{border-top:1px solid var(--line);margin-top:10px;padding-top:8px;display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap;font-size:13px;color:var(--ink2)}
+.kpi .cum b{font-size:15.5px;color:var(--ink);white-space:nowrap}
+.d{display:inline-flex;align-items:center;gap:2px;font-size:12.5px;font-weight:700;padding:1px 7px;border-radius:999px;white-space:nowrap;margin-left:4px;vertical-align:middle}
+.d.up{color:var(--up);background:var(--upbg)}.d.down{color:var(--down);background:var(--downbg)}
+.flash-up{animation:fu 2.4s ease-out}.flash-down{animation:fd 2.4s ease-out}
+@keyframes fu{0%,30%{background:var(--upbg);box-shadow:0 0 0 2px #7ccf86}100%{}}
+@keyframes fd{0%,30%{background:var(--downbg);box-shadow:0 0 0 2px #ef9a9a}100%{}}
+.v.up{color:var(--up)}.v.down{color:var(--down)}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.card{background:var(--card);border-radius:14px;box-shadow:0 0 0 1px var(--ring);padding:16px 18px}
+.card .hd{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;align-items:baseline;margin-bottom:6px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--ink2)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend .k{width:12px;height:10px;border-radius:2px}.legend .l{width:16px;height:2px;border-radius:1px}
+.fig{position:relative;height:300px;touch-action:pan-y}
+.fig.sm{height:190px}
+.fig svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.fig text{font-size:11.5px;fill:var(--ink2);font-variant-numeric:tabular-nums}
+.tip{position:absolute;pointer-events:none;background:#fff;border-radius:10px;box-shadow:0 4px 18px rgba(0,0,0,.14),0 0 0 1px var(--ring);padding:8px 10px;font-size:12.5px;line-height:1.5;min-width:150px;opacity:0;transition:opacity .1s;z-index:5;white-space:nowrap}
+.tip.on{opacity:1}.tip .t{color:var(--ink2);margin-bottom:2px}.tip .r{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.tip .r span{display:inline-flex;align-items:center;gap:6px;color:var(--ink2)}.tip .r i{width:12px;height:2px;display:inline-block}.tip .r b{font-variant-numeric:tabular-nums}
+.assets{display:grid;gap:10px;margin-top:8px}
+.arow{display:grid;grid-template-columns:64px minmax(0,1fr);gap:10px;align-items:center;font-size:13px}
+.arow .bars{display:grid;gap:3px}
+.bar{height:12px;border-radius:0 4px 4px 0;min-width:2px}
+.bar.dep{background:var(--dep)}.bar.wd{background:var(--wd)}
+.arow .lab{display:flex;justify-content:space-between;gap:8px;color:var(--ink2);font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.risk-top{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:5px 10px;border-radius:10px;background:#f2f4f7;color:var(--ink)}
+.chip.ok::before{content:"✓";color:var(--up);font-weight:800}.chip.bad::before{content:"!";color:#fff;background:var(--down);border-radius:50%;width:16px;height:16px;display:inline-grid;place-items:center;font-weight:800;font-size:11px}
+.chip.bad{background:var(--downbg);color:var(--down)}
+.risks{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.risk{border-radius:12px;box-shadow:0 0 0 1px var(--ring);padding:12px 14px;display:grid;gap:4px;background:#fff}
+.risk.high{box-shadow:0 0 0 1px #f3b4b4;background:#fffafa}.risk.mid{box-shadow:0 0 0 1px #f2d48a;background:#fffdf6}
+.risk .rt{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-weight:700}
+.tag{font-size:12px;font-weight:700;padding:1px 8px;border-radius:999px;background:var(--down);color:#fff}
+.tag.mid{background:#b26a00}
+.risk .rd{font-size:13.5px;color:var(--ink2);overflow-wrap:anywhere}
+.risk .rl{font-size:13px;display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--ink3)}
+.empty{padding:16px;border-radius:12px;background:#f3faf4;color:var(--up);font-size:14px}
+.rules{font-size:13px;color:var(--ink2);margin:10px 0 0;padding-left:18px}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{border-collapse:collapse;width:100%;font-size:13.5px;font-variant-numeric:tabular-nums}
+th,td{padding:8px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-weight:600;color:var(--ink2);font-size:12.5px;position:sticky;top:0;background:#fff}
+th:first-child,td:first-child{text-align:left}
+tbody tr:hover{background:#f7f9fc}
+td.neg{color:var(--down)}
+.muted{color:var(--ink3)}
+details{margin-top:6px}summary{cursor:pointer;font-weight:600;min-height:32px;display:flex;align-items:center}
+.method{font-size:13.5px;color:var(--ink2)}
+.method li{margin:3px 0}
+footer{padding:24px 0 40px;color:var(--ink3);font-size:12.5px}
+.loading .kpi,.loading .card{opacity:.55;transition:opacity .2s}
+@media (max-width:1060px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpis .kpi:last-child{grid-column:span 2}}
+@media (max-width:760px){.grid2{grid-template-columns:minmax(0,1fr)}.fig{height:240px}}
+@media (max-width:600px){body{font-size:14.5px}.top{padding-top:16px}.card{padding:14px 12px}.kpi{padding:12px}.status{gap:6px 12px}.actions button{padding:0 11px}th,td{padding:7px 8px}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>Aave USD Stable Vault 实时看板</h1>
+        <div class="sub">Arbitrum One · StableVault <a id="vaultLink" target="_blank" rel="noopener"><code>0x893cd19936e606b6beab03580af4518ec2bd0599</code></a> · 所有日期按 UTC</div>
+      </div>
+      <div class="actions">
+        <button id="refreshBtn" class="primary" type="button">↻ 立即刷新</button>
+        <button id="shareBtn" type="button">复制分享链接</button>
+      </div>
+    </div>
+    <div class="status" id="status" aria-live="polite">
+      <span class="pill" id="pill"><i></i><span id="pillText">准备中</span></span>
+      <span>数据截止区块 <b><a id="headBlock" target="_blank" rel="noopener">—</a></b></span>
+      <span>区块时间 <b id="headTime">—</b></span>
+      <span>上次成功同步 <b id="syncedAt">—</b></span>
+      <span>节点 <b id="node">—</b></span>
+    </div>
+  </div>
+  <div class="progress"><div id="bar"></div></div>
+</header>
+
+<main class="wrap" id="main">
+  <div class="banner" id="banner" role="alert"></div>
+
+  <div class="controls">
+    <div class="seg" role="group" aria-label="时间范围" id="ranges">
+      <button type="button" data-r="7d">7 天</button>
+      <button type="button" data-r="30d">30 天</button>
+      <button type="button" data-r="90d">90 天</button>
+      <button type="button" data-r="all">全部</button>
+    </div>
+    <div class="actions">
+      <label class="sw"><input type="checkbox" id="auto" checked> 自动刷新（每 3 分钟）</label>
+      <span class="note" id="countdown"></span>
+    </div>
+  </div>
+
+  <section class="sec" aria-label="核心指标">
+    <div class="kpis" id="kpis"></div>
+    <p class="note" id="deltaNote" style="margin:8px 2px 0"></p>
+  </section>
+
+  <section class="sec">
+    <div class="card">
+      <div class="hd">
+        <div><h2>每日存入与已执行提款</h2><div class="note" id="flowNote"></div></div>
+        <div class="legend"><span><i class="k" style="background:var(--dep)"></i>存入</span><span><i class="k" style="background:var(--wd)"></i>已执行提款（向下）</span><span><i class="l" style="background:var(--net)"></i>净流入</span></div>
+      </div>
+      <div class="fig" id="flowChart"></div>
+    </div>
+  </section>
+
+  <section class="sec grid2">
+    <div class="card">
+      <div class="hd"><div><h2>有效存款地址</h2><div class="note">累计存入首次达到 10 美元当日计入</div></div></div>
+      <div class="note" style="margin-top:6px">每日新增</div>
+      <div class="fig sm" id="addrDaily"></div>
+      <div class="note" style="margin-top:10px">累计</div>
+      <div class="fig sm" id="addrCum"></div>
+    </div>
+    <div class="card">
+      <div class="hd">
+        <div><h2>累计资金</h2><div class="note">自上线以来累计</div></div>
+        <div class="legend"><span><i class="l" style="background:var(--dep)"></i>累计存入</span><span><i class="l" style="background:var(--wd)"></i>累计已执行提款</span><span><i class="l" style="background:var(--net)"></i>累计净流入</span></div>
+      </div>
+      <div class="fig" id="cumChart" style="height:340px"></div>
+      <div class="note" style="margin-top:12px">所选范围内按币种</div>
+      <div class="assets" id="assets"></div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="card">
+      <div class="hd"><div><h2>风险监控</h2><div class="note">自动标记，需人工判断 · 只读链上数据</div></div><div class="note" id="riskScan"></div></div>
+      <div class="risk-top" id="live"></div>
+      <ul class="risks" id="risks"></ul>
+      <details>
+        <summary>监控规则</summary>
+        <ul class="rules">
+          <li>稳定币转出：资金托管合约、TransferHelper、FundsHandler 转出（以及 aToken Vault 赎回到非系统地址），无法与同交易内的 <code>WithdrawalExecuted</code>（用户 / 币种 / 金额完全一致）或已知内部划转（Aave 分配、Swap 执行器、跨链桥接适配器、AccessManager 管理的系统合约、国库收益提取）匹配，且单笔交易合计 ≥ 100 美元。</li>
+          <li>代理合约升级：9 个透明代理的 <code>Upgraded</code> / <code>AdminChanged</code>，以及 ProxyAdmin 所有权转移（部署初始化除外）。</li>
+          <li>提款权限关闭：AccessManager <code>TargetClosed(…, true)</code>、系统合约角色被撤销、函数收归 ADMIN、提款策略合约被替换。</li>
+          <li>赎回限额：WithdrawalExecutionPolicy 的赎回容量或补充速率下调（为 0 时标记为归零）；AccessManager 中已排期的同类操作提前提示。</li>
+        </ul>
+      </details>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="card">
+      <div class="hd"><div><h2>每日明细</h2><div class="note" id="tableNote">最新在上 · 当日数据随区块持续更新</div></div></div>
+      <div class="scroll" style="max-height:560px">
+        <table id="table">
+          <thead><tr><th>日期 (UTC)</th><th>新增地址</th><th>累计地址</th><th>存入</th><th>笔数</th><th>累计存入</th><th>已执行提款</th><th>笔数</th><th>累计提款</th><th>净流入</th><th>累计净流入</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="card method">
+      <details>
+        <summary>数据口径</summary>
+        <ul>
+          <li>数据源：Arbitrum One 上 StableVault 代理合约 <code>0x893c…0599</code> 的事件日志，浏览器直接读取公共 RPC 节点（arb1.arbitrum.io、Tenderly、PublicNode、dRPC、Blast，自动切换），无需登录或钱包。</li>
+          <li>存入：<code>Deposit(user, asset, amount)</code>，即资金实际进入 Vault 记账的事件；跨链资金同样以 Arbitrum 上 Vault 的实际入账为准。</li>
+          <li>已执行提款：<code>WithdrawalExecuted(user, asset, amount)</code>。仅提交提款申请（<code>WithdrawalRequested</code>）不计入；在其他链上兑付的 IOU 不在本链执行事件中，因此不计入。</li>
+          <li>USDC、USD₮0（6 位小数）与 GHO（18 位小数）按各自精度折算，1 枚 = 1 美元；新出现的币种自动读取精度。</li>
+          <li>有效存款地址：同一地址（<code>Deposit</code> 的 user）累计存入首次 ≥ 10 美元时，在当日（UTC）计入新增，之后不重复计算；提款不影响已计入状态。</li>
+          <li>净流入 = 存入 − 已执行提款。</li>
+          <li>同步：首次打开时加载预先补齐的历史快照（或无快照时从部署区块 472,184,500 全量补齐），之后每次打开 / 刷新只增量同步新区块；每次回扫最近 64 个区块，并按「交易哈希 + 日志序号」去重。数据保存在本机浏览器中。</li>
+          <li>变化提示：刷新后与刷新前对比，增加为绿色 ↑、减少为红色 ↓，并显示变化量；首次打开时与本机上次访问对比。</li>
+        </ul>
+      </details>
+    </div>
+  </section>
+</main>
+<footer class="wrap">风险提示均为自动规则标记，标注「待核查」，不构成结论或投资建议。区块与交易链接指向 Arbiscan。</footer>
+
+<script type="module">
+import { sync, newState, Rpc, series, liveStatus, explorer, A, utcDay } from './engine.js';
+{
+const $ = (id) => document.getElementById(id);
+const REFRESH_MS = 180000;
+const RANGES = { '7d': 7, '30d': 30, '90d': 90, all: Infinity };
+const DB = 'aave-stablevault', STORE = 'kv', KEY = 'state-v3';
+
+// ---------- storage (IndexedDB, localStorage fallback) ----------
+function idb() { return new Promise((res, rej) => { const r = indexedDB.open(DB, 1); r.onupgradeneeded = () => r.result.createObjectStore(STORE); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function load(k) { try { const db = await idb(); return await new Promise((res) => { const q = db.transaction(STORE).objectStore(STORE).get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(null); }); } catch { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } } }
+async function save(k, v) { try { const db = await idb(); await new Promise((res) => { const t = db.transaction(STORE, 'readwrite'); t.objectStore(STORE).put(v, k); t.oncomplete = res; t.onerror = res; }); } catch { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } }
+const ls = { get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+
+// ---------- formatting ----------
+const nf0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const nf2 = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function usdShort(x) {
+  const a = Math.abs(x), s = x < 0 ? '−' : '';
+  if (a >= 1e8) return `${s}$${(a / 1e8).toFixed(2)} 亿`;
+  if (a >= 1e4) return `${s}$${(a / 1e4).toFixed(a >= 1e6 ? 0 : 1)} 万`;
+  return `${s}$${nf0.format(a)}`;
+}
+const usdFull = (x) => (x < 0 ? '−$' : '$') + nf0.format(Math.abs(x));
+const cnt = (x) => nf0.format(x);
+const pad2 = (n) => String(n).padStart(2, '0');
+function fmtUtc(ts) { const d = new Date(ts * 1000); return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())} UTC`; }
+function fmtLocal(ts) { const d = new Date(ts * 1000); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; }
+function ago(ts) { const s = Math.max(0, Math.round(Date.now() / 1000 - ts)); return s < 60 ? `${s} 秒前` : s < 3600 ? `${Math.floor(s / 60)} 分钟前` : s < 86400 ? `${Math.floor(s / 3600)} 小时前` : `${Math.floor(s / 86400)} 天前`; }
+const host = (u) => { try { return new URL(u).host; } catch { return u; } };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const shortHash = (h) => h.slice(0, 10) + '…' + h.slice(-6);
+
+// ---------- app state ----------
+let state = null;          // last successfully synced state (always shown)
+let baseline = null;       // state before the latest successful refresh (for change badges)
+let baselineLabel = '';
+let live = {};
+let range = (location.hash.slice(1) in RANGES) ? location.hash.slice(1) : ls.get('range', '30d');
+if (!(range in RANGES)) range = '30d';
+let syncing = false, lastError = null, nextAt = Date.now() + REFRESH_MS;
+
+$('vaultLink').href = explorer.addr(A.vault);
+
+// ---------- metrics ----------
+function windowRows(s, rng, endDay) {
+  const rows = series(s);
+  if (!rows.length) return [];
+  const end = endDay || rows.at(-1).day;
+  const n = RANGES[rng];
+  if (n === Infinity) return rows.filter((r) => r.day <= end);
+  const start = new Date(Date.parse(end + 'T00:00:00Z') - (n - 1) * 86400000).toISOString().slice(0, 10);
+  return rows.filter((r) => r.day >= start && r.day <= end);
+}
+function metrics(s, rng, endDay) {
+  const rows = windowRows(s, rng, endDay);
+  const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
+  const last = rows.at(-1) || { cumAddrs: 0, cumDep: 0, cumWd: 0, cumNet: 0 };
+  return {
+    na: sum('na'), dep: sum('dep'), depN: sum('depN'), wd: sum('wd'), wdN: sum('wdN'), net: sum('dep') - sum('wd'),
+    cumAddrs: last.cumAddrs, cumDep: last.cumDep, cumWd: last.cumWd, cumNet: last.cumNet,
+    risks: (s.risks || []).length,
+  };
+}
+
+// ---------- KPI rendering with change badges ----------
+const KPI = [
+  { k: 'na', c: 'cumAddrs', title: '新增有效地址', cumT: '累计有效地址', f: cnt, sw: 'var(--dep)' },
+  { k: 'dep', c: 'cumDep', title: '存入', cumT: '累计存入', f: usdShort, sub: 'depN', sw: 'var(--dep)' },
+  { k: 'wd', c: 'cumWd', title: '已执行提款', cumT: '累计提款', f: usdShort, sub: 'wdN', sw: 'var(--wd)' },
+  { k: 'net', c: 'cumNet', title: '净流入', cumT: '累计净流入', f: usdShort, sw: 'var(--net)' },
+  { k: 'risks', title: '待核查风险', f: cnt, risk: true },
+];
+function badge(delta, f) {
+  if (!delta || Math.abs(delta) < 0.005) return '';
+  const up = delta > 0;
+  return `<span class="d ${up ? 'up' : 'down'}" title="${up ? '增加' : '减少'} ${esc(f === cnt ? cnt(Math.abs(delta)) : usdFull(Math.abs(delta)))}">${up ? '↑' : '↓'} ${up ? '+' : '−'}${esc(f(Math.abs(delta)).replace('−', ''))}</span>`;
+}
+function renderKpis() {
+  const endDay = series(state).at(-1)?.day;
+  const m = metrics(state, range, endDay);
+  const b = baseline ? metrics(baseline, range, endDay) : null;
+  const rl = { '7d': '近 7 天', '30d': '近 30 天', '90d': '近 90 天', all: '全部历史' }[range];
+  let anyDelta = false;
+  $('kpis').innerHTML = KPI.map((x) => {
+    const dv = b ? m[x.k] - b[x.k] : 0; const dc = b && x.c ? m[x.c] - b[x.c] : 0;
+    if (Math.abs(dv) >= 0.005 || Math.abs(dc) >= 0.005) anyDelta = true;
+    const dir = Math.abs(dv) < 0.005 ? '' : dv > 0 ? 'up' : 'down';
+    const sub = x.risk ? (m.risks ? '点击查看下方列表' : '当前无待核查事项') : x.sub ? `${cnt(m[x.sub])} 笔 · ${rl}` : rl;
+    const full = x.f === usdShort ? usdFull(m[x.k]) : cnt(m[x.k]);
+    return `<article class="kpi ${dir && firstFlash ? 'flash-' + dir : ''}" ${x.risk ? 'id="riskKpi" style="cursor:pointer"' : ''}>
+      <h3>${x.sw ? `<i class="sw-k" style="background:${x.sw}"></i>` : ''}${x.title}</h3>
+      <div class="v ${x.risk && m.risks ? 'down' : ''}" title="${esc(full)}">${esc(x.f(m[x.k]))}${badge(dv, x.f)}</div>
+      <div class="m">${esc(sub)}</div>
+      ${x.c ? `<div class="cum"><span>${x.cumT}</span><b title="${esc(x.f === usdShort ? usdFull(m[x.c]) : cnt(m[x.c]))}">${esc(x.f(m[x.c]))}${badge(dc, x.f)}</b></div>` : `<div class="cum"><span>已扫描至</span><b>#${cnt(state.cursor)}</b></div>`}
+    </article>`;
+  }).join('');
+  $('deltaNote').textContent = baseline ? (anyDelta ? `徽标为与${baselineLabel}的变化量（绿色增加 / 红色减少）` : `与${baselineLabel}相比暂无变化`) : '';
+  const rk = $('riskKpi'); if (rk) rk.onclick = () => $('risks').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+let firstFlash = false;
+
+// ---------- charts (plain SVG) ----------
+function niceTicks(min, max, n = 4) {
+  if (min === max) { max = min + 1; }
+  const span = max - min, step0 = span / n, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= step0) || 10 * mag;
+  const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step; const t = [];
+  for (let v = lo; v <= hi + step / 2; v += step) t.push(Math.round(v / step) * step);
+  return t;
+}
+const axisFmt = (v, kind) => kind === 'usd' ? (Math.abs(v) >= 1e8 ? (v / 1e8).toFixed(1) + '亿' : Math.abs(v) >= 1e4 ? (v / 1e4).toFixed(0) + '万' : nf0.format(v)) : nf0.format(v);
+const charts = [];
+function chart(el, opts) {
+  const c = { el, opts, rows: [] };
+  el.innerHTML = '<svg role="img"></svg><div class="tip"></div>';
+  c.svg = el.querySelector('svg'); c.tip = el.querySelector('.tip');
+  c.draw = () => drawChart(c);
+  new ResizeObserver(() => c.draw()).observe(el);
+  el.addEventListener('pointermove', (e) => hover(c, e));
+  el.addEventListener('pointerleave', () => { c.tip.classList.remove('on'); const h = c.svg.querySelector('.xh'); if (h) h.setAttribute('opacity', 0); });
+  charts.push(c); return c;
+}
+function drawChart(c) {
+  const { el, svg, opts, rows } = c; const W = el.clientWidth, H = el.clientHeight; if (!W || !H) return;
+  const narrow = W < 520;
+  const L = narrow ? 40 : 54, R = 8, Tp = 8, B = 24; const iw = W - L - R, ih = H - Tp - B;
+  if (!rows.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">暂无数据</text>`; return; }
+  let lo = 0, hi = 0;
+  for (const r of rows) for (const s of opts.series) { const v = s.v(r); if (v < lo) lo = v; if (v > hi) hi = v; }
+  const ticks = niceTicks(lo, hi, narrow ? 3 : 4); lo = Math.min(lo, ticks[0]); hi = Math.max(hi, ticks.at(-1));
+  const y = (v) => Tp + ih - ((v - lo) / (hi - lo || 1)) * ih;
+  const n = rows.length, bw = iw / n, x = (i) => L + bw * (i + 0.5);
+  c.geo = { L, iw, bw, n, x, y, Tp, ih };
+  let g = '';
+  for (const t of ticks) g += `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="${t === 0 ? 'var(--axis)' : 'var(--line)'}" stroke-width="1"/><text x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${axisFmt(t, opts.kind)}</text>`;
+  const every = Math.max(1, Math.ceil(n / (narrow ? 4 : 8)));
+  for (let i = n - 1; i >= 0; i -= every) g += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${rows[i].day.slice(5)}</text>`;
+  const gap = bw > 6 ? 2 : bw > 3 ? 1 : 0; const w = Math.max(1, bw - gap), rad = Math.min(4, w / 2);
+  for (const s of opts.series.filter((s) => s.type === 'bar')) {
+    rows.forEach((r, i) => {
+      const v = s.v(r); if (!v) return; const y0 = y(0), y1 = y(v), top = Math.min(y0, y1), h = Math.max(1, Math.abs(y1 - y0));
+      const x0 = x(i) - w / 2;
+      // rounded data-end, square at baseline
+      const p = v > 0 ? `M${x0},${y0}V${top + rad}Q${x0},${top} ${x0 + rad},${top}H${x0 + w - rad}Q${x0 + w},${top} ${x0 + w},${top + rad}V${y0}Z`
+                      : `M${x0},${y0}V${top + h - rad}Q${x0},${top + h} ${x0 + rad},${top + h}H${x0 + w - rad}Q${x0 + w},${top + h} ${x0 + w},${top + h - rad}V${y0}Z`;
+      g += `<path d="${h < 2 * rad ? `M${x0},${top}h${w}v${h}h${-w}Z` : p}" fill="${s.color}"/>`;
+    });
+  }
+  for (const s of opts.series.filter((s) => s.type === 'line')) {
+    const pts = rows.map((r, i) => `${x(i).toFixed(1)},${y(s.v(r)).toFixed(1)}`).join(' ');
+    g += `<polyline points="${pts}" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/><polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    if (n <= 14) rows.forEach((r, i) => { g += `<circle cx="${x(i)}" cy="${y(s.v(r))}" r="${n <= 10 ? 3.5 : 2.5}" fill="${s.color}" stroke="#fff" stroke-width="1.5"/>`; });
+    if (opts.endLabel) { const v = s.v(rows.at(-1)); g += `<text x="${x(n - 1) - 4}" y="${y(v) - 8}" text-anchor="end" style="fill:var(--ink);font-weight:600">${esc(opts.endLabel(v, s))}</text>`; }
+  }
+  g += `<line class="xh" x1="0" x2="0" y1="${Tp}" y2="${Tp + ih}" stroke="var(--ink3)" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('aria-label', opts.label); svg.innerHTML = g;
+}
+function hover(c, e) {
+  if (!c.geo || !c.rows.length) return;
+  const rect = c.el.getBoundingClientRect(); const px = e.clientX - rect.left;
+  const i = Math.max(0, Math.min(c.rows.length - 1, Math.floor((px - c.geo.L) / c.geo.bw)));
+  const r = c.rows[i]; const xh = c.svg.querySelector('.xh'); xh.setAttribute('x1', c.geo.x(i)); xh.setAttribute('x2', c.geo.x(i)); xh.setAttribute('opacity', 1);
+  const tip = c.tip; tip.textContent = '';
+  const t = document.createElement('div'); t.className = 't'; t.textContent = r.day + (r.day === series(state).at(-1)?.day ? '（进行中）' : ''); tip.appendChild(t);
+  const lines = c.opts.series.map((s) => [s.label, s.fmt(s.tv ? s.tv(r) : s.v(r)), s.color]).concat(c.opts.tipExtra ? c.opts.tipExtra(r) : []);
+  for (const [label, val, color] of lines) {
+    const row = document.createElement('div'); row.className = 'r';
+    const sp = document.createElement('span'); const k = document.createElement('i'); k.style.background = color || 'transparent'; sp.append(k, label);
+    const b = document.createElement('b'); b.textContent = val;
+    row.append(sp, b); tip.appendChild(row);
+  }
+  tip.classList.add('on');
+  const tw = tip.offsetWidth, th = tip.offsetHeight; let left = px + 14; if (left + tw > rect.width) left = px - tw - 14; if (left < 0) left = 0;
+  tip.style.left = left + 'px'; tip.style.top = Math.max(0, Math.min(rect.height - th, e.clientY - rect.top - th / 2)) + 'px';
+}
+const flow = chart($('flowChart'), { label: '每日存入与已执行提款', kind: 'usd', series: [
+  { type: 'bar', label: '存入', color: 'var(--dep)', v: (r) => r.dep, fmt: usdFull },
+  { type: 'bar', label: '已执行提款', color: 'var(--wd)', v: (r) => -r.wd, tv: (r) => r.wd, fmt: usdFull },
+  { type: 'line', label: '净流入', color: 'var(--net)', v: (r) => r.net, fmt: usdFull },
+], tipExtra: (r) => [['笔数（存 / 提）', `${cnt(r.depN)} / ${cnt(r.wdN)}`]] });
+const addrD = chart($('addrDaily'), { label: '每日新增有效地址', kind: 'n', series: [{ type: 'bar', label: '新增有效地址', color: 'var(--dep)', v: (r) => r.na, fmt: cnt }] });
+const addrC = chart($('addrCum'), { label: '累计有效地址', kind: 'n', endLabel: (v) => cnt(v), series: [{ type: 'line', label: '累计有效地址', color: 'var(--dep)', v: (r) => r.cumAddrs, fmt: cnt }] });
+const cum = chart($('cumChart'), { label: '累计资金', kind: 'usd', series: [
+  { type: 'line', label: '累计存入', color: 'var(--dep)', v: (r) => r.cumDep, fmt: usdFull },
+  { type: 'line', label: '累计已执行提款', color: 'var(--wd)', v: (r) => r.cumWd, fmt: usdFull },
+  { type: 'line', label: '累计净流入', color: 'var(--net)', v: (r) => r.cumNet, fmt: usdFull },
+] });
+
+// ---------- other sections ----------
+function renderAssets(rows) {
+  const agg = {};
+  for (const r of rows) for (const [sym, v] of Object.entries(r.a || {})) { const a = (agg[sym] ||= { d: 0, w: 0 }); a.d += v.d; a.w += v.w; }
+  const list = Object.entries(agg).sort((a, b) => b[1].d - a[1].d);
+  const max = Math.max(1, ...list.map(([, v]) => Math.max(v.d, v.w)));
+  $('assets').innerHTML = list.length ? list.map(([sym, v]) => `<div class="arow"><b>${esc(sym)}</b><div class="bars">
+    <div class="bar dep" style="width:${(100 * v.d / max).toFixed(2)}%"></div><div class="bar wd" style="width:${(100 * v.w / max).toFixed(2)}%"></div>
+    <div class="lab"><span>存入 ${esc(usdShort(v.d))}</span><span>提款 ${esc(usdShort(v.w))}</span></div></div></div>`).join('') : '<div class="note">所选范围内无数据</div>';
+}
+function renderTable(rows) {
+  const today = series(state).at(-1)?.day;
+  $('table').tBodies[0].innerHTML = rows.slice().reverse().map((r) => `<tr><td>${r.day}${r.day === today ? ' <span class="muted">进行中</span>' : ''}</td>
+    <td>${cnt(r.na)}</td><td>${cnt(r.cumAddrs)}</td><td>${usdFull(r.dep)}</td><td>${cnt(r.depN)}</td><td>${usdFull(r.cumDep)}</td>
+    <td>${usdFull(r.wd)}</td><td>${cnt(r.wdN)}</td><td>${usdFull(r.cumWd)}</td><td class="${r.net < 0 ? 'neg' : ''}">${usdFull(r.net)}</td><td>${usdFull(r.cumNet)}</td></tr>`).join('');
+}
+const TYPE = { outflow: '异常转出', upgrade: '代理升级', perm: '提款权限', limit: '赎回限额', sched: '已排期' };
+function renderRisks() {
+  const rs = state.risks || [];
+  $('riskScan').textContent = `已扫描至区块 #${cnt(state.cursor)}`;
+  $('risks').innerHTML = rs.length ? rs.map((r) => `<li class="risk ${r.sev}">
+    <div class="rt"><span class="tag ${r.sev === 'mid' ? 'mid' : ''}">待核查</span><span>${esc(r.title)}</span><span class="muted" style="font-weight:500">${esc(TYPE[r.type] || '')}</span>${r.usd ? `<span>${esc(usdFull(r.usd))}</span>` : ''}</div>
+    <div class="rd">${esc(r.detail)}</div>
+    <div class="rl"><span>${esc(fmtUtc(r.ts))}</span><a href="${explorer.block(r.block)}" target="_blank" rel="noopener">区块 #${cnt(r.block)}</a><a href="${explorer.tx(r.tx)}" target="_blank" rel="noopener">交易 ${esc(shortHash(r.tx))}</a></div>
+  </li>`).join('') : `<li class="empty">暂无待核查事项 —— 自上线以来所有稳定币转出均已匹配到正常提款或已知内部划转，未发现代理升级、提款权限关闭或赎回限额下调。</li>`;
+  const chips = [];
+  if (live.bucket) {
+    const b = live.bucket; const f = (v) => usdShort(Number(v / 10n ** 21n) / 1e6);
+    if (b.unlimited) chips.push(['ok', '赎回容量：无上限']);
+    else { chips.push([b.capacity === 0n ? 'bad' : 'ok', `赎回容量 ${f(b.capacity)}，当前可用 ${f(b.available)}`]); chips.push([b.refillRate === 0n ? 'bad' : 'ok', `补充速率 ${usdShort(Number(b.refillRate / 10n ** 21n) / 1e6 * 3600)}/小时`]); }
+  }
+  if (live.closed) chips.push(live.closed.length ? ['bad', `已关闭：${live.closed.join('、')}`] : ['ok', '提款相关合约均未被关闭']);
+  if (live.policyOk !== undefined) chips.push(live.policyOk ? ['ok', '提款执行策略未被替换'] : ['bad', '提款执行策略地址已变化']);
+  $('live').innerHTML = chips.map(([c, t]) => `<span class="chip ${c}">${esc(t)}</span>`).join('') || '<span class="note">链上实时状态读取中…</span>';
+}
+function renderStatus() {
+  const pill = $('pill'), txt = $('pillText');
+  pill.className = 'pill ' + (syncing ? 'sync' : lastError ? 'err' : state?.head ? 'ok' : 'stale');
+  txt.textContent = syncing ? (syncing.text || '同步中…') : lastError ? '节点异常 · 显示上次成功数据' : state?.head ? '已同步' : '等待同步';
+  if (state?.head) {
+    $('headBlock').textContent = '#' + cnt(state.head.block); $('headBlock').href = explorer.block(state.head.block);
+    $('headTime').textContent = `${fmtUtc(state.head.ts)}（本地 ${fmtLocal(state.head.ts)}）`;
+    $('syncedAt').textContent = `${fmtLocal(state.head.syncedAt)} · ${ago(state.head.syncedAt)}`;
+    $('node').textContent = host(state.head.node);
+  }
+  const ban = $('banner');
+  if (lastError) { ban.className = 'banner show'; ban.textContent = `同步失败（${lastError}）。已保留并展示上次成功同步的数据${state?.head ? `：截至区块 #${cnt(state.head.block)}，${fmtUtc(state.head.ts)}` : ''}。将在下次刷新时自动重试。`; }
+  else ban.className = 'banner';
+  $('refreshBtn').disabled = !!syncing;
+}
+function render() {
+  if (!state) return;
+  document.querySelectorAll('#ranges button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.r === range)));
+  const rows = windowRows(state, range);
+  renderKpis(); firstFlash = false;
+  flow.rows = rows; addrD.rows = rows; addrC.rows = rows; cum.rows = rows;
+  for (const c of charts) c.draw();
+  const m = metrics(state, range);
+  $('flowNote').textContent = `${rows[0]?.day || ''} 至 ${rows.at(-1)?.day || ''} · 存入 ${cnt(m.depN)} 笔 / 提款 ${cnt(m.wdN)} 笔`;
+  renderAssets(rows); renderTable(rows); renderRisks(); renderStatus();
+}
+
+// ---------- sync orchestration ----------
+async function refresh(manual = false) {
+  if (syncing || !state) return;
+  syncing = { text: '同步中…' }; renderStatus(); document.body.classList.add('loading');
+  const before = state; const rpc = new Rpc();
+  try {
+    const next = await sync(state, { rpc, onProgress: (p) => {
+      const pct = p.total > 50000 ? Math.floor(100 * p.done / p.total) : null;
+      syncing.text = pct !== null ? `补齐历史 ${pct}%` : '同步新区块…';
+      $('bar').style.width = (100 * p.done / p.total) + '%'; renderStatus();
+    } });
+    try { live = await liveStatus(rpc); } catch {}
+    state = next; lastError = null;
+    baseline = before; baselineLabel = '刷新前'; firstFlash = true;
+    await save(KEY, state);
+    ls.set('lastSeen', { block: state.head.block });
+  } catch (e) {
+    lastError = (e && e.message ? e.message : '未知错误').slice(0, 80);
+  } finally {
+    syncing = false; document.body.classList.remove('loading');
+    $('bar').style.width = '0'; nextAt = Date.now() + REFRESH_MS; render();
+  }
+}
+
+async function boot() {
+  let cached = await load(KEY);
+  if (cached && (cached.v !== newState().v || cached.vault !== A.vault)) cached = null;
+  let snap = null;
+  try { const r = await fetch('data/snapshot.json', { cache: 'no-cache' }); if (r.ok) snap = await r.json(); } catch {}
+  if (snap && (snap.v !== newState().v || snap.vault !== A.vault)) snap = null;
+  state = [cached, snap].filter(Boolean).sort((a, b) => b.cursor - a.cursor)[0] || newState();
+  // first view after a previous visit: compare against what this browser saw last time
+  if (state.head) { firstFlash = false; render(); }
+  else { $('kpis').innerHTML = '<div class="note">首次补齐历史数据中，请稍候…</div>'; renderStatus(); }
+  await refresh();
+  // Opening the page: changes are shown against what this browser saw on its last visit; a first visit shows none.
+  if (!lastError) { baseline = cached || null; baselineLabel = '本机上次访问'; firstFlash = !!cached; render(); }
+}
+
+// ---------- controls ----------
+document.querySelectorAll('#ranges button').forEach((b) => b.addEventListener('click', () => { range = b.dataset.r; ls.set('range', range); history.replaceState(null, '', '#' + range); render(); }));
+window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (h in RANGES) { range = h; render(); } });
+$('refreshBtn').addEventListener('click', () => refresh(true));
+const auto = $('auto'); auto.checked = ls.get('auto', true);
+auto.addEventListener('change', () => { ls.set('auto', auto.checked); nextAt = Date.now() + REFRESH_MS; tick(); });
+function tick() {
+  if (!auto.checked) { $('countdown').textContent = '已关闭，可手动刷新'; return; }
+  if (syncing) { $('countdown').textContent = '同步中…'; return; }
+  const s = Math.max(0, Math.round((nextAt - Date.now()) / 1000));
+  $('countdown').textContent = `${Math.floor(s / 60)}:${pad2(s % 60)} 后刷新`;
+  if (s <= 0 && !document.hidden) refresh();
+}
+setInterval(() => { tick(); if (state?.head && !syncing) $('syncedAt').textContent = `${fmtLocal(state.head.syncedAt)} · ${ago(state.head.syncedAt)}`; }, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && auto.checked && Date.now() >= nextAt) refresh(); });
+$('shareBtn').addEventListener('click', async () => {
+  const url = location.origin + location.pathname + '#' + range; const btn = $('shareBtn');
+  try { await navigator.clipboard.writeText(url); btn.textContent = '已复制 ✓'; }
+  catch { const i = document.createElement('input'); i.value = url; document.body.appendChild(i); i.select(); try { document.execCommand('copy'); btn.textContent = '已复制 ✓'; } catch { btn.textContent = url; } i.remove(); }
+  setTimeout(() => (btn.textContent = '复制分享链接'), 2000);
+});
+boot();
+}
+</script>
+</body>
+</html>
