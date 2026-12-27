@@ -111,7 +111,6 @@ details{margin-top:6px}summary{cursor:pointer;font-weight:600;min-height:32px;di
 .method{font-size:13.5px;color:var(--ink2)}
 .method li{margin:3px 0}
 footer{padding:24px 0 40px;color:var(--ink3);font-size:12.5px}
-.loading .kpi,.loading .card{opacity:.55;transition:opacity .2s}
 @media (max-width:1060px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpis .kpi:last-child{grid-column:span 2}}
 @media (max-width:760px){.grid2{grid-template-columns:minmax(0,1fr)}.fig{height:240px}}
 @media (max-width:600px){body{font-size:14.5px}.top{padding-top:16px}.card{padding:14px 12px}.kpi{padding:12px}.status{gap:6px 12px}.actions button{padding:0 11px}th,td{padding:7px 8px}}
@@ -499,7 +498,7 @@ function render() {
 // ---------- sync orchestration ----------
 async function refresh(manual = false) {
   if (syncing) return;
-  syncing = { text: '同步中…' }; renderStatus(); document.body.classList.add('loading');
+  syncing = { text: '同步中…' }; renderStatus();
   const before = state; const rpc = new Rpc();
   try {
     if (!base) base = await fetchSnapshot();
@@ -516,7 +515,7 @@ async function refresh(manual = false) {
   } catch (e) {
     lastError = (e && e.message ? e.message : '未知错误').slice(0, 80);
   } finally {
-    syncing = false; document.body.classList.remove('loading');
+    syncing = false;
     $('bar').style.width = '0'; nextAt = Date.now() + REFRESH_MS; render();
   }
 }
