@@ -79,6 +79,9 @@ const WRAPPER_UNDERLYING = {
   '0x7f6501d3b98ee91f9b9535e4b0ac710fb0f9e0bc': '0xaf88d065e77c8cc2239327c5edb3a432268e5831',
   '0xa6d12574efb239fc1d2099732bd8b5dc6306897f': '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9',
 };
+const WRAPPERS = Object.keys(WRAPPER_UNDERLYING);
+const WRAPPER_SYM = { [WRAPPERS[0]]: 'waArbUSDCn', [WRAPPERS[1]]: 'waArbUSDT' };
+const ZERO = '0x' + '0'.repeat(40);
 const HOLDERS = [A.custody, A.transferHelper, A.fundsHandler];
 // Destinations that count as known internal movements (allocation, swaps, Aave supply/withdraw, system hops).
 const INTERNAL = new Set([A.vault, A.custody, A.transferHelper, A.fundsHandler, A.swapper, A.atvUSDC, A.atvUSDT0, A.atvGHO,
@@ -142,7 +145,7 @@ const rayToUsd = (r) => toUsd(r, 27);
 
 export function newState() {
   return {
-    v: 4, chain: CHAIN.id, vault: A.vault, startBlock: START_BLOCK,
+    v: 5, chain: CHAIN.id, vault: A.vault, startBlock: START_BLOCK,
     cursor: START_BLOCK - 1, head: null,
     assets: structuredClone(DEFAULT_ASSETS),
     treasury: null,
@@ -282,12 +285,24 @@ function outflowFilter(assets) {
 
 // Wrapper deposits whose shares went to the custody contract.
 function wrapFilter() {
-  return { address: Object.keys(WRAPPER_UNDERLYING), topics: [T.Deposit4626, null, pad(A.custody)] };
+  return { address: WRAPPERS, topics: [T.Deposit4626, null, pad(A.custody)] };
 }
+// Wrapper redemptions of shares owned by the vault system.
+function unwrapFilter() {
+  return { address: WRAPPERS, topics: [T.Withdraw4626, null, null, HOLDERS.map(pad)] };
+}
+
+// Burning shares (a redemption, judged by its own event) or moving them inside the system is not an outflow.
+const leavesQuietly = (state, to) => to === ZERO || isInternal(state, to);
 
 async function fetchWindow(rpc, state, from, to) {
   const assets = Object.keys(state.assets);
-  const [ev, out, wraps] = await Promise.all([eventFilter(), outflowFilter(assets), wrapFilter()].map((f) => rpc.logs(f, from, to)));
+  const [ev, out, wraps, unwraps] = await Promise.all([eventFilter(), outflowFilter([...assets, ...WRAPPERS]), wrapFilter(), unwrapFilter()].map((f) => rpc.logs(f, from, to)));
+  // Shares are worth more than 1 USD each: attach the stablecoin value of every share transfer that leaves the system.
+  for (const l of out) {
+    if (!WRAPPER_UNDERLYING[lc(l.address)] || leavesQuietly(state, topicAddr(l.topics[2]))) continue;
+    l.assets = await rpc.ethCall(lc(l.address), '0x07a2d13a' + l.data.slice(2, 66));
+  }
   // Newly seen deposit/withdraw assets: also fetch their outflows for this window.
   const fresh = new Set();
   for (const l of ev) {
@@ -301,7 +316,7 @@ async function fetchWindow(rpc, state, from, to) {
     for (const a of fresh) state.assets[a] = await readAssetMeta(rpc, a);
     extra = await rpc.logs(outflowFilter([...fresh]), from, to);
   }
-  const all = ev.concat(out, extra, wraps);
+  const all = ev.concat(out, extra, wraps, unwraps);
   await rpc.fillTimestamps(all);
   return all;
 }
@@ -364,6 +379,10 @@ function processWindow(state, logs) {
       for (let k = 0; k < n; k++) g.claims.push({ asset: wordAddr(d, oa + 1 + k), raw: wordBig(d, ob + 1 + k), used: false });
     } else if (addr === A.vault && t === T.TreasurySet) {
       state.treasury = topicAddr(l.topics[1]);
+    } else if (t === T.Transfer && WRAPPER_UNDERLYING[addr]) {
+      const from = topicAddr(l.topics[1]); const to = topicAddr(l.topics[2]);
+      if (!HOLDERS.includes(from) || leavesQuietly(state, to)) continue;
+      txOf(l).out.push({ from, to, asset: WRAPPER_UNDERLYING[addr], raw: wordBig(l.assets, 0), key, via: addr, shares: wordBig(l.data, 0) });
     } else if (t === T.Transfer) {
       const asset = addr; const meta = state.assets[asset]; if (!meta) continue;
       const from = topicAddr(l.topics[1]); const to = topicAddr(l.topics[2]);
@@ -371,6 +390,10 @@ function processWindow(state, logs) {
       txOf(l).out.push({ from, to, asset, raw: wordBig(l.data, 0), key });
     } else if (t === T.Deposit4626 && WRAPPER_UNDERLYING[addr]) {
       if (topicAddr(l.topics[2]) === A.custody && wordBig(l.data, 1) > 0n) txOf(l).wraps.push({ to: addr, asset: WRAPPER_UNDERLYING[addr], raw: wordBig(l.data, 0), used: false });
+    } else if (t === T.Withdraw4626 && WRAPPER_UNDERLYING[addr]) {
+      const to = topicAddr(l.topics[2]); const from = topicAddr(l.topics[3]);
+      if (!HOLDERS.includes(from) || isInternal(state, to)) continue;
+      txOf(l).out.push({ from, to, asset: WRAPPER_UNDERLYING[addr], raw: wordBig(l.data, 0), key, via: addr });
     } else if (t === T.Withdraw4626 && ATV_UNDERLYING[addr]) {
       const receiver = topicAddr(l.topics[2]);
       if (isInternal(state, receiver)) continue;
@@ -387,14 +410,14 @@ function processWindow(state, logs) {
     // ---- stablecoin outflows that are not normal withdrawals or known internal transfers ----
     const unmatched = [];
     for (const o of g.out) {
-      if (o.from === A.transferHelper) {
+      if (o.from === A.transferHelper && !o.via) {
         const w = g.wd.find((x) => !x.used && x.user === o.to && x.asset === o.asset && x.raw === o.raw);
         if (w) { w.used = true; continue; }
         const c = g.claims.find((x) => !x.used && x.asset === o.asset && x.raw === o.raw && (!state.treasury || state.treasury === o.to));
         if (c) { c.used = true; continue; }
       }
       // moved into an Aave wrapper that credited the custody contract with shares for exactly this amount
-      const v = g.wraps.find((x) => !x.used && x.to === o.to && x.asset === o.asset && x.raw === o.raw);
+      const v = !o.via && g.wraps.find((x) => !x.used && x.to === o.to && x.asset === o.asset && x.raw === o.raw);
       if (v) { v.used = true; continue; }
       unmatched.push(o);
     }
@@ -403,8 +426,12 @@ function processWindow(state, logs) {
       if (usd >= RISK_THRESHOLD_USD) {
         addRisk(state, {
           id: 'out:' + tx, type: 'outflow', sev: 'high', tx, block: g.block, ts: g.ts, usd,
-          title: '未匹配的稳定币转出',
-          detail: unmatched.map((o) => `${label(o.from)} → ${o.to}：${fmtNum(toUsd(o.raw, state.assets[o.asset].dec))} ${state.assets[o.asset].sym}`).join('；'),
+          title: unmatched.some((o) => o.shares !== undefined) ? '包装代币份额被转走' : unmatched.some((o) => o.via) ? '包装代币赎回到外部地址' : '未匹配的稳定币转出',
+          detail: unmatched.map((o) => {
+            const m = state.assets[o.asset]; const amt = `${fmtNum(toUsd(o.raw, m.dec))} ${m.sym}`;
+            const what = o.shares !== undefined ? `${fmtNum(toUsd(o.shares, m.dec))} ${WRAPPER_SYM[o.via]} 份额（约 ${amt}）` : o.via ? `从 ${WRAPPER_SYM[o.via]} 赎回 ${amt}` : amt;
+            return `${label(o.from)} → ${o.to}：${what}`;
+          }).join('；'),
         });
       }
     }
