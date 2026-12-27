@@ -74,6 +74,11 @@ const ATV_UNDERLYING = {
   [A.atvGHO]: '0x7dff72693f6a4149b17e7c6314655f6a9f7c8b33',
 };
 // Funds-holding contracts whose stablecoin outflows are monitored.
+// Aave's official wrapped aTokens (aave-address-book: USDCn_STATA_TOKEN, USDT_STATA_TOKEN) and the stablecoin each one takes.
+const WRAPPER_UNDERLYING = {
+  '0x7f6501d3b98ee91f9b9535e4b0ac710fb0f9e0bc': '0xaf88d065e77c8cc2239327c5edb3a432268e5831',
+  '0xa6d12574efb239fc1d2099732bd8b5dc6306897f': '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9',
+};
 const HOLDERS = [A.custody, A.transferHelper, A.fundsHandler];
 // Destinations that count as known internal movements (allocation, swaps, Aave supply/withdraw, system hops).
 const INTERNAL = new Set([A.vault, A.custody, A.transferHelper, A.fundsHandler, A.swapper, A.atvUSDC, A.atvUSDT0, A.atvGHO,
@@ -102,6 +107,7 @@ const T = {
   RedemptionCapacityLowered: '0x0c51bcfdaa2dc2473ff03449cd0df2137aad067dbfb1a8b119d680ca1b87e3ec',
   RedemptionRefillRateLowered: '0xb21632fbe3707d89e2b3e9c8baf52b7463b51e135acd1119c01b13e556ad2e0f',
   OperationScheduled: '0x82a2da5dee54ea8021c6545b4444620291e07ee83be6dd57edb175062715f3b4',
+  Deposit4626: '0xdcbc1c05240f31ff3ad067ef1ee35ce4997762752e3a095284754544f4c709d7',
   Withdraw4626: '0xfbde797d201c681b91056529119e0b02407c7bb96a4a2c75c01fc9667232c8db',
   Transfer: '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
 };
@@ -136,7 +142,7 @@ const rayToUsd = (r) => toUsd(r, 27);
 
 export function newState() {
   return {
-    v: 3, chain: CHAIN.id, vault: A.vault, startBlock: START_BLOCK,
+    v: 4, chain: CHAIN.id, vault: A.vault, startBlock: START_BLOCK,
     cursor: START_BLOCK - 1, head: null,
     assets: structuredClone(DEFAULT_ASSETS),
     treasury: null,
@@ -274,9 +280,14 @@ function outflowFilter(assets) {
   return { address: assets, topics: [T.Transfer, HOLDERS.map(pad)] };
 }
 
+// Wrapper deposits whose shares went to the custody contract.
+function wrapFilter() {
+  return { address: Object.keys(WRAPPER_UNDERLYING), topics: [T.Deposit4626, null, pad(A.custody)] };
+}
+
 async function fetchWindow(rpc, state, from, to) {
   const assets = Object.keys(state.assets);
-  const [ev, out] = await Promise.all([rpc.logs(eventFilter(), from, to), rpc.logs(outflowFilter(assets), from, to)]);
+  const [ev, out, wraps] = await Promise.all([eventFilter(), outflowFilter(assets), wrapFilter()].map((f) => rpc.logs(f, from, to)));
   // Newly seen deposit/withdraw assets: also fetch their outflows for this window.
   const fresh = new Set();
   for (const l of ev) {
@@ -290,7 +301,7 @@ async function fetchWindow(rpc, state, from, to) {
     for (const a of fresh) state.assets[a] = await readAssetMeta(rpc, a);
     extra = await rpc.logs(outflowFilter([...fresh]), from, to);
   }
-  const all = ev.concat(out, extra);
+  const all = ev.concat(out, extra, wraps);
   await rpc.fillTimestamps(all);
   return all;
 }
@@ -328,7 +339,7 @@ function processWindow(state, logs) {
   }
   const list = [...uniq.entries()].sort((x, y) => (hexToNum(x[1].blockNumber) - hexToNum(y[1].blockNumber)) || (hexToNum(x[1].logIndex) - hexToNum(y[1].logIndex)));
   const byTx = new Map();
-  const txOf = (l) => { const h = lc(l.transactionHash); let g = byTx.get(h); if (!g) byTx.set(h, (g = { wd: [], claims: [], out: [], gov: [], block: hexToNum(l.blockNumber), ts: hexToNum(l.blockTimestamp) })); return g; };
+  const txOf = (l) => { const h = lc(l.transactionHash); let g = byTx.get(h); if (!g) byTx.set(h, (g = { wd: [], claims: [], wraps: [], out: [], gov: [], block: hexToNum(l.blockNumber), ts: hexToNum(l.blockTimestamp) })); return g; };
 
   for (const [key, l] of list) {
     const block = hexToNum(l.blockNumber); const ts = hexToNum(l.blockTimestamp);
@@ -358,6 +369,8 @@ function processWindow(state, logs) {
       const from = topicAddr(l.topics[1]); const to = topicAddr(l.topics[2]);
       if (!HOLDERS.includes(from) || isInternal(state, to)) continue;
       txOf(l).out.push({ from, to, asset, raw: wordBig(l.data, 0), key });
+    } else if (t === T.Deposit4626 && WRAPPER_UNDERLYING[addr]) {
+      if (topicAddr(l.topics[2]) === A.custody && wordBig(l.data, 1) > 0n) txOf(l).wraps.push({ to: addr, asset: WRAPPER_UNDERLYING[addr], raw: wordBig(l.data, 0), used: false });
     } else if (t === T.Withdraw4626 && ATV_UNDERLYING[addr]) {
       const receiver = topicAddr(l.topics[2]);
       if (isInternal(state, receiver)) continue;
@@ -380,6 +393,9 @@ function processWindow(state, logs) {
         const c = g.claims.find((x) => !x.used && x.asset === o.asset && x.raw === o.raw && (!state.treasury || state.treasury === o.to));
         if (c) { c.used = true; continue; }
       }
+      // moved into an Aave wrapper that credited the custody contract with shares for exactly this amount
+      const v = g.wraps.find((x) => !x.used && x.to === o.to && x.asset === o.asset && x.raw === o.raw);
+      if (v) { v.used = true; continue; }
       unmatched.push(o);
     }
     if (unmatched.length) {

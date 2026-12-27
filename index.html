@@ -199,7 +199,7 @@ footer{padding:24px 0 40px;color:var(--ink3);font-size:12.5px}
       <details>
         <summary>监控规则</summary>
         <ul class="rules">
-          <li>稳定币转出：资金托管合约、TransferHelper、FundsHandler 转出（以及 aToken Vault 赎回到非系统地址），无法与同交易内的 <code>WithdrawalExecuted</code>（用户 / 币种 / 金额完全一致）或已知内部划转（Aave 分配、Swap 执行器、跨链桥接适配器、AccessManager 管理的系统合约、国库收益提取）匹配，且单笔交易合计 ≥ 100 美元。</li>
+          <li>稳定币转出：资金托管合约、TransferHelper、FundsHandler 转出（以及 aToken Vault 赎回到非系统地址），无法与同交易内的 <code>WithdrawalExecuted</code>（用户 / 币种 / 金额完全一致）或已知内部划转（Aave 分配、存入 Aave 官方包装代币 waArbUSDCn / waArbUSDT 且同交易内托管合约收到对应份额、Swap 执行器、跨链桥接适配器、AccessManager 管理的系统合约、国库收益提取）匹配，且单笔交易合计 ≥ 100 美元。</li>
           <li>代理合约升级：9 个透明代理的 <code>Upgraded</code> / <code>AdminChanged</code>，以及 ProxyAdmin 所有权转移（部署初始化除外）。</li>
           <li>提款权限关闭：AccessManager <code>TargetClosed(…, true)</code>、系统合约角色被撤销、函数收归 ADMIN、提款策略合约被替换。</li>
           <li>赎回限额：WithdrawalExecutionPolicy 的赎回容量或补充速率下调（为 0 时标记为归零）；AccessManager 中已排期的同类操作提前提示。</li>
