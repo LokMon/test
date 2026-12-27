@@ -232,7 +232,7 @@ footer{padding:24px 0 40px;color:var(--ink3);font-size:12.5px}
           <li>USDC、USD₮0（6 位小数）与 GHO（18 位小数）按各自精度折算，1 枚 = 1 美元；新出现的币种自动读取精度。</li>
           <li>有效存款地址：同一地址（<code>Deposit</code> 的 user）累计存入首次 ≥ 10 美元时，在当日（UTC）计入新增，之后不重复计算；提款不影响已计入状态。</li>
           <li>净流入 = 存入 − 已执行提款。</li>
-          <li>同步：首次打开时加载预先补齐的历史快照（或无快照时从部署区块 472,184,500 全量补齐），之后每次打开 / 刷新只增量同步新区块；每次回扫最近 64 个区块，并按「交易哈希 + 日志序号」去重。数据保存在本机浏览器中。</li>
+          <li>同步：服务器约每 10 分钟更新一次并把数据写进网页，打开即可看到；随后浏览器在后台只增量同步新区块；每次回扫最近 64 个区块，并按「交易哈希 + 日志序号」去重。数据保存在本机浏览器中。</li>
           <li>变化提示：刷新后与刷新前对比，增加为绿色 ↑、减少为红色 ↓，并显示变化量；首次打开时与本机上次访问对比。</li>
         </ul>
       </details>
@@ -241,6 +241,8 @@ footer{padding:24px 0 40px;color:var(--ink3);font-size:12.5px}
 </main>
 <footer class="wrap">风险提示均为自动规则标记，标注「待核查」，不构成结论或投资建议。区块与交易链接指向 Arbiscan。</footer>
 
+<!-- build-site.mjs replaces null with the latest data, so the first paint needs no request -->
+<script type="application/json" id="embedded">null</script>
 <script type="module">
 import { sync, newState, Rpc, series, liveStatus, explorer, A, utcDay } from './engine.js';
 {
@@ -275,7 +277,9 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 const shortHash = (h) => h.slice(0, 10) + '…' + h.slice(-6);
 
 // ---------- app state ----------
-let state = null;          // last successfully synced state (always shown)
+let state = null;          // what is shown: embedded data first, then the last successfully synced state
+let base = null;           // full state the next sync starts from (embedded data has no address list, so it cannot be one)
+let cached = null;         // what this browser saved on its last visit
 let baseline = null;       // state before the latest successful refresh (for change badges)
 let baselineLabel = '';
 let live = {};
@@ -494,17 +498,18 @@ function render() {
 
 // ---------- sync orchestration ----------
 async function refresh(manual = false) {
-  if (syncing || !state) return;
+  if (syncing) return;
   syncing = { text: '同步中…' }; renderStatus(); document.body.classList.add('loading');
   const before = state; const rpc = new Rpc();
   try {
-    const next = await sync(state, { rpc, onProgress: (p) => {
+    if (!base) base = await fetchSnapshot();
+    const next = await sync(base, { rpc, onProgress: (p) => {
       const pct = p.total > 50000 ? Math.floor(100 * p.done / p.total) : null;
       syncing.text = pct !== null ? `补齐历史 ${pct}%` : '同步新区块…';
       $('bar').style.width = (100 * p.done / p.total) + '%'; renderStatus();
     } });
     try { live = await liveStatus(rpc); } catch {}
-    state = next; lastError = null;
+    state = base = next; lastError = null;
     baseline = before; baselineLabel = '刷新前'; firstFlash = true;
     await save(KEY, state);
     ls.set('lastSeen', { block: state.head.block });
@@ -516,14 +521,29 @@ async function refresh(manual = false) {
   }
 }
 
-async function boot() {
-  let cached = await load(KEY);
-  if (cached && (cached.v !== newState().v || cached.vault !== A.vault)) cached = null;
+const usable = (s) => (s && s.v === newState().v && s.vault === A.vault ? s : null);
+function readEmbedded() {
+  try {
+    const e = JSON.parse($('embedded').textContent); if (!e || !usable(e.state)) return null;
+    const b = e.live?.bucket; if (b) for (const k of ['capacity', 'refillRate', 'available']) b[k] = BigInt(b[k]);
+    return e;
+  } catch { return null; }
+}
+async function fetchSnapshot() {
   let snap = null;
-  try { const r = await fetch('data/snapshot.json', { cache: 'no-cache' }); if (r.ok) snap = await r.json(); } catch {}
-  if (snap && (snap.v !== newState().v || snap.vault !== A.vault)) snap = null;
-  state = [cached, snap].filter(Boolean).sort((a, b) => b.cursor - a.cursor)[0] || newState();
-  // first view after a previous visit: compare against what this browser saw last time
+  try { const r = await fetch('data/snapshot.json', { cache: 'no-cache' }); if (r.ok) snap = usable(await r.json()); } catch {}
+  if (snap || cached) return snap || cached;
+  if (state?.head) throw new Error('历史快照下载失败');   // keep what is shown and retry, rather than rescanning the whole chain
+  return newState();
+}
+
+async function boot() {
+  const embedded = readEmbedded();
+  if (embedded) { state = embedded.state; live = embedded.live || {}; render(); }
+  cached = usable(await load(KEY));
+  // The full snapshot is only worth downloading when this browser holds nothing as recent as the page itself.
+  if (cached && cached.cursor >= (state?.cursor ?? 0)) state = base = cached;
+  else if (!embedded) { base = await fetchSnapshot(); if (cached && cached.cursor > base.cursor) base = cached; state = base; }
   if (state.head) { firstFlash = false; render(); }
   else { $('kpis').innerHTML = '<div class="note">首次补齐历史数据中，请稍候…</div>'; renderStatus(); }
   await refresh();

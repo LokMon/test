@@ -13,7 +13,7 @@ export const RPCS = [
 
 export const START_BLOCK = 472184500;   // AccessManager / vault system deployment
 const SETUP_END = 472200000;            // governance events before this block are deployment configuration
-const WINDOW = 1_000_000;               // blocks per getLogs window (arb1 allows up to 10M with an address filter)
+const WINDOW = 100_000;                 // blocks per getLogs window (arb1 rejects anything above 100k)
 const OVERLAP = 64;                     // re-scan this many blocks on every incremental sync; deduped by tx:logIndex
 const MIN_SPLIT = 2_000;
 const ADDRESS_THRESHOLD_USD = 10;
@@ -148,7 +148,7 @@ export function newState() {
 // ---------- RPC with failover ----------
 export class Rpc {
   constructor(urls = RPCS, { timeoutMs = 25000 } = {}) {
-    this.urls = urls; this.i = 0; this.timeoutMs = timeoutMs; this.lastUrl = urls[0]; this.blockTs = new Map();
+    this.urls = urls; this.i = 0; this.timeoutMs = timeoutMs; this.lastUrl = urls[0];
   }
   get current() { return this.urls[this.i]; }
   async raw(url, method, params) {
@@ -170,20 +170,22 @@ export class Rpc {
       throw e;
     } finally { clearTimeout(tm); }
   }
-  // Tries every node once, starting with the currently preferred one. "size" errors bubble up so callers can split.
-  // Two rounds over all nodes; rate-limited (429) answers back off before moving on.
+  // Two rounds over all nodes; rate-limited (429) answers back off before moving on. Log queries always start at the
+  // first node: it is the one that serves wide ranges, so only its "size" errors bubble up for the caller to split
+  // (the others allow 10-100 blocks, where splitting would never finish).
   async call(method, params) {
     let lastErr;
-    const tries = this.urls.length * 2;
+    const tries = this.urls.length * 2; const wide = method === 'eth_getLogs'; const start = wide ? 0 : this.i;
     for (let k = 0; k < tries; k++) {
-      const idx = (this.i + k) % this.urls.length; const url = this.urls[idx];
+      const idx = (start + k) % this.urls.length; const url = this.urls[idx];
       try {
         const r = await this.raw(url, method, params);
         if (method === 'eth_getLogs' && !Array.isArray(r)) throw Object.assign(new Error('bad logs'), { kind: 'node' });
-        this.i = idx; this.lastUrl = url; return r;
+        if (!wide) this.i = idx;
+        this.lastUrl = url; return r;
       } catch (e) {
+        if (e.kind === 'size') { if (idx === 0) throw e; if (lastErr) continue; e.kind = 'node'; }
         lastErr = e;
-        if (e.kind === 'size') { this.i = idx; throw e; }
         await sleep(e.kind === 'rate' ? 1200 * (1 + Math.floor(k / this.urls.length)) : 200);
       }
     }
@@ -234,12 +236,27 @@ export class Rpc {
     for (const n of nums) if (!out.has(n)) { const b = await this.block(n); out.set(n, b.ts); }
     return out;
   }
+  // arb1 leaves blockTimestamp empty in logs. Only the UTC day of a log matters (risks get their exact time in sync),
+  // so instead of looking up every block, find where the day changes and interpolate in between.
   async fillTimestamps(logs) {
-    const bad = (l) => !l.blockTimestamp || hexToNum(l.blockTimestamp) === 0;
-    const missing = [...new Set(logs.filter(bad).map((l) => hexToNum(l.blockNumber)))].filter((b) => !this.blockTs.has(b));
-    if (missing.length) for (const [n, ts] of await this.blocksTs(missing)) this.blockTs.set(n, ts);
-    for (const l of logs) if (bad(l)) l.blockTimestamp = '0x' + this.blockTs.get(hexToNum(l.blockNumber)).toString(16);
-    if (this.blockTs.size > 20000) this.blockTs.clear();
+    const bad = logs.filter((l) => !l.blockTimestamp || hexToNum(l.blockTimestamp) === 0);
+    const nums = [...new Set(bad.map((l) => hexToNum(l.blockNumber)))].sort((a, b) => a - b);
+    if (!nums.length) return logs;
+    const ts = await this.blocksTs(nums.length > 1 ? [nums[0], nums.at(-1)] : nums);
+    const fill = async (lo, hi) => {
+      const inner = nums.filter((n) => n > lo && n < hi); if (!inner.length) return;
+      const a = ts.get(lo), b = ts.get(hi), at = (n) => a + Math.floor((b - a) * (n - lo) / (hi - lo));
+      if (utcDay(a) === utcDay(b)) { for (const n of inner) ts.set(n, at(n)); return; }
+      const midnight = (Math.floor(a / 86400) + 1) * 86400;
+      const guess = lo + Math.round((hi - lo) * (midnight - a) / (b - a));
+      const probes = [...new Set([-3000, -300, -30, -3, 0, 3, 30, 300, 3000].map((d) => guess + d).concat(Math.floor((lo + hi) / 2)))]
+        .filter((n) => n > lo && n < hi).sort((x, y) => x - y);
+      for (const [n, t] of await this.blocksTs(probes)) ts.set(n, t);
+      const edges = [lo, ...probes, hi];
+      for (let k = 1; k < edges.length; k++) await fill(edges[k - 1], edges[k]);
+    };
+    if (nums.length > 1) await fill(nums[0], nums.at(-1));
+    for (const l of bad) l.blockTimestamp = '0x' + ts.get(hexToNum(l.blockNumber)).toString(16);
     return logs;
   }
 }
@@ -447,7 +464,10 @@ export async function sync(prevState, { rpc = new Rpc(), onProgress = () => {}, 
   launch();
   while (pending.length) {
     const { t, logs } = await pending.shift();
+    const known = new Set(state.risks.map((r) => r.id));
     processWindow(state, logs);
+    const risky = state.risks.filter((r) => !known.has(r.id));
+    if (risky.length) { const ts = await rpc.blocksTs([...new Set(risky.map((r) => r.block))]); for (const r of risky) r.ts = ts.get(r.block); }
     state.cursor = Math.max(state.cursor, t);
     onProgress({ done: Math.min(total, state.cursor - begin + 1), total, cursor: state.cursor, head, node: rpc.lastUrl });
     launch();

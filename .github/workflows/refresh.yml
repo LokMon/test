@@ -1,0 +1,50 @@
+name: Refresh dashboard
+
+on:
+  schedule:
+    - cron: '3-59/10 * * * *'   # every 10 minutes, off the hour, when GitHub's scheduler is busiest
+  push:
+    branches: [aave-dashboard]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node build-site.mjs
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v5
+
+  # GitHub disables schedules in public repositories after 60 days without activity.
+  keepalive:
+    if: github.event_name == 'schedule'
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash keepalive.sh
