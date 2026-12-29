@@ -115,6 +115,38 @@ footer{padding:24px 0 40px;color:var(--ink3);font-size:12.5px}
 @media (max-width:760px){.grid2{grid-template-columns:minmax(0,1fr)}.fig{height:240px}}
 @media (max-width:600px){body{font-size:14.5px}.top{padding-top:16px}.card{padding:14px 12px}.kpi{padding:12px}.status{gap:6px 12px}.actions button{padding:0 11px}th,td{padding:7px 8px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* Risk index stays independent of the selected chart range. */
+.index-card{margin:18px 0 2px;--tone:#606671;--wash:#f0f2f5;font-variant-numeric:tabular-nums}
+.index-card[data-level="0"]{--tone:#08724d;--wash:#e5f7ee}
+.index-card[data-level="1"]{--tone:#916000;--wash:#fff4d6}
+.index-card[data-level="2"]{--tone:#b74b0a;--wash:#fff0e4}
+.index-card[data-level="3"]{--tone:#bb2222;--wash:#fdeaea}
+.index-main{display:grid;grid-template-columns:200px minmax(0,1fr) auto;align-items:center;gap:26px}
+.index-heading,.index-value,.index-metrics,.index-scale{display:flex;align-items:center;gap:12px}
+.index-heading h2{font-size:16px;margin:0}
+#indexLevel{font-size:13px;font-weight:650;color:var(--tone);background:var(--wash);padding:2px 9px;border-radius:6px}
+.index-value{align-items:baseline;gap:6px;font-size:14px;color:var(--ink2);margin:4px 0 10px}
+#indexNumber{font-size:38px;color:var(--tone);line-height:1.1;letter-spacing:-1px}
+.index-track{height:6px;border-radius:4px;background:linear-gradient(90deg,#53ae88 24.5%,white 24.5% 25%,#e7ba49 25% 49.5%,white 49.5% 50%,#ef813d 50% 74.5%,white 74.5% 75%,#dc5252 75%);position:relative}
+#indexMarker{width:5px;height:14px;position:absolute;top:-4px;background:#191919;box-shadow:0 0 0 2px white;border-radius:3px;transform:translateX(-50%)}
+.index-scale{justify-content:space-between;color:var(--ink2);font-size:11px;margin-top:4px}
+#indexCause{font-size:16px;font-weight:650;overflow-wrap:anywhere}
+#indexAdvice,#indexTime,#indexMissing,.index-card .note{font-size:13px;color:var(--ink2);margin-top:4px;overflow-wrap:anywhere}
+#indexMissing{color:var(--warn)}
+.index-metrics{gap:0}
+.index-metrics div{padding:0 15px;border-left:1px solid var(--line);color:var(--ink2);font-size:13px}
+.index-metrics div:last-child{padding-right:0}
+.index-metrics b{display:block;color:var(--ink);font-size:18px}
+.index-card summary{justify-content:space-between;gap:8px;font-size:13px;color:var(--ink2);border-top:1px solid var(--line);margin-top:12px;padding-top:9px}
+.index-card summary::after{content:'查看分项 ＋';color:#185da8;flex:none}
+.index-card details[open] summary::after{content:'收起分项 −'}
+.index-factors{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 20px;margin:10px 0}
+.index-factors>div{display:flex;align-items:center;gap:8px;padding:8px 10px;font-size:13px;background:var(--bg);border-radius:8px;overflow-wrap:anywhere}
+.index-factors span{margin-left:auto;text-align:right;color:var(--ink2)}
+.index-factors b{min-width:36px;text-align:right}
+.index-factors>div:first-child{background:var(--wash);color:var(--tone)}
+@media(max-width:1020px){.index-main{grid-template-columns:180px 1fr;gap:16px 22px}.index-metrics{grid-column:1/-1;justify-content:space-between}.index-metrics div{flex:1}.index-metrics div:first-child{padding-left:0;border:0}}
+@media(max-width:680px){.index-main{grid-template-columns:1fr;gap:12px}.index-dial{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:0 16px}.index-heading{grid-column:1/-1;margin-bottom:4px}.index-value{margin:0}.index-metrics div{padding:0 8px;font-size:12px}.index-metrics b{font-size:clamp(13px,4vw,17px)}.index-factors{grid-template-columns:1fr}.index-card summary{font-size:12px}#indexCause{font-size:15px}}
 </style>
 </head>
 <body>
@@ -143,6 +175,44 @@ footer{padding:24px 0 40px;color:var(--ink3);font-size:12.5px}
 
 <main class="wrap" id="main">
   <div class="banner" id="banner" role="alert"></div>
+
+  <section class="card index-card" id="indexCard" aria-labelledby="indexHeading">
+    <div class="index-main">
+      <div class="index-dial" role="status">
+        <div class="index-heading"><h2 id="indexHeading">当前风险系数</h2><span id="indexLevel">待评估</span></div>
+        <div class="index-value"><strong id="indexNumber">—</strong> / 100</div>
+        <div aria-hidden="true">
+          <div class="index-track"><i hidden id="indexMarker"></i></div>
+          <div class="index-scale"><span>0</span><span>25</span><span>50</span><span>75</span><span>100</span></div>
+        </div>
+      </div>
+      <div>
+        <div id="indexCause">正在核对风险数据</div>
+        <div id="indexAdvice"></div><div id="indexMissing"></div><div id="indexTime"></div>
+      </div>
+      <div class="index-metrics">
+        <div>本息覆盖率<b id="indexCoverage">—</b></div>
+        <div>GHO 市价<b id="indexPrice">—</b></div>
+        <div>GSM 可兑<b id="indexCash">—</b></div>
+      </div>
+    </div>
+    <details id="indexDetails">
+      <summary>分数越高越需关注 · 与图表区间无关</summary>
+      <div id="indexFactors" class="index-factors"></div>
+      <div class="method">
+        <b>取最高单项，分数不代表损失概率。</b> 0–24 平稳，25–49 关注，50–74 偏高，75–100 高危。
+        <ul>
+          <li>本息覆盖率用金库记账资产除以应付本息及 IOU。100.1% 计 25 分，100% 计 50 分，资产低于本金及 IOU 计 100 分。跨链记账延迟也可能造成短期缺口。</li>
+          <li>GHO 跌至 $0.997、$0.995、$0.990，分别计 25、50、75 分。名义敞口按以太坊和 Arbitrum 的 GHO 数量按面值合计，再除以金库资产，跨链取样时间略有差异。</li>
+          <li>公开 GSM 按各模块已投放量与底层可提量取小值再求和，暂停的模块计零。仅含以太坊、Arbitrum、Plasma、Monad 五个模块，未扣费用，跨链资金不能保证即时到账。低至 8,000 万及 5,000 万美元计 25、75 分。可兑上限与以太坊 sGHO 底层规模之比低至 50%、40%、25% 时计 25、50、75 分。</li>
+          <li>Horizon 跟踪 2026-12-29 核查的<a href="https://etherscan.io/address/0xcf25fedb1a51edc27dba47c87c28be1c983168fb" target="_blank" rel="noopener">一户大额 GHO 借款</a>。健康因子 HF 低于 1 可能触发清算。HF 为 1.05、1.01、1 时计 25、60、75 分，债务不足 100 万枚时同比缩减。样本不代表全市场。</li>
+          <li>近三日含当日及前两日（UTC），净流出占本息 2%、5%、10% 分别计 25、50、75 分。提款合约出现关闭项计 100 分。评分取近 24 小时及尚未到期的排期事件。原有“待核查风险”计数覆盖全部历史，不含本系数新增的市场观察项。</li>
+          <li>各档之间线性插值。输入超过 30 分钟或缺失时，已核实的关注及以上信号只给出下限，其余显示待核验。评分不预测合约漏洞、链下违约或最终损失。</li>
+        </ul>
+        <div id="indexSources"></div>
+      </div>
+    </details>
+  </section>
 
   <div class="controls">
     <div class="seg" role="group" aria-label="时间范围" id="ranges">
@@ -243,7 +313,7 @@ footer{padding:24px 0 40px;color:var(--ink3);font-size:12.5px}
 <!-- build-site.mjs replaces null with the latest data, so the first paint needs no request -->
 <script type="application/json" id="embedded">null</script>
 <script type="module">
-import { sync, newState, Rpc, series, liveStatus, explorer, A, utcDay } from './engine.js';
+import { sync, newState, Rpc, series, liveStatus, riskIndex, INDEX_LEVELS, explorer, A, utcDay } from './engine.js';
 {
 const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 180000;
@@ -281,7 +351,7 @@ let base = null;           // full state the next sync starts from (embedded dat
 let cached = null;         // what this browser saved on its last visit
 let baseline = null;       // state before the latest successful refresh (for change badges)
 let baselineLabel = '';
-let live = {};
+let live = {}, gho = {};
 let range = (location.hash.slice(1) in RANGES) ? location.hash.slice(1) : ls.get('range', '30d');
 if (!(range in RANGES)) range = '30d';
 let syncing = false, lastError = null, nextAt = Date.now() + REFRESH_MS;
@@ -450,6 +520,55 @@ function renderTable(rows) {
     <td>${usdFull(r.wd)}</td><td>${cnt(r.wdN)}</td><td>${usdFull(r.cumWd)}</td><td class="${r.net < 0 ? 'neg' : ''}">${usdFull(r.net)}</td><td>${usdFull(r.cumNet)}</td></tr>`).join('');
 }
 const TYPE = { outflow: '异常转出', upgrade: '代理升级', perm: '提款权限', limit: '赎回限额', sched: '已排期' };
+function renderIndex() {
+  const { score, level, factors, missing } = riskIndex(state, live, gho);
+  const lead = factors[0];
+  $('indexCard').dataset.level = level ?? '';
+  $('indexNumber').textContent = score === null ? '—' : (missing.length ? '≥ ' : '') + score;
+  $('indexLevel').textContent = level === null ? '待核验' : INDEX_LEVELS[level] + (missing.length ? ' · 下限' : '');
+  $('indexMarker').hidden = score === null;
+  $('indexMarker').style.left = (score ?? 0) + '%';
+  const focus = lead?.name === 'Horizon 样本 HF' ? 'Horizon 大户 HF ' + lead.value.split(' · ')[0]
+    : lead ? lead.name + ' ' + lead.value : '';
+  $('indexCause').textContent = score === null ? '数据不足，暂不判断整体风险'
+    : score === 0 ? '已监测指标均处于平稳区间' : '首要因素 · ' + focus;
+  const advice = {
+    'Horizon 样本 HF': '健康因子（HF）低于 1 时，该账户可能被清算。',
+    'GHO 名义敞口': '金库对 GHO 价格敏感，留意脱锚和兑换流动性。',
+    '公开 GSM 可兑上限': '可兑金额受共享流动性限制，请核对各链余量。',
+    '本息覆盖率': '核对跨链记账时间及资产缺口是否持续。',
+    '近期风险事件': '在下方风险监控中查看事件与交易明细。',
+  };
+  $('indexAdvice').textContent = level === null ? '请刷新并检查数据时间。' : (level && advice[lead.name]) || [
+    '未达到关注线，仍需留意最新事件。', '关注首要因素是否持续恶化。', '请核查高分项和近期提款情况。', '请立即核对资产覆盖、赎回状态及链上事件。',
+  ][level];
+  $('indexMissing').textContent = missing.length ? '缺失或过期 · ' + missing.join('、') : '';
+  const sources = [['金库', state.head], ['报价 ' + (gho.market?.source || ''), gho.market],
+    ['Ethereum', gho.eth], ['Arbitrum GSM', gho.arb], ['Monad', gho.monad], ['Plasma', gho.plasma]];
+  const timed = sources.filter(([, s]) => Number.isSafeInteger(s?.ts) && Math.abs(s.ts) < 8e12);
+  $('indexTime').textContent = timed.length ? '最早采样 · ' + fmtUtc(Math.min(...timed.map(([, s]) => s.ts))) : '';
+  $('indexSources').textContent = timed.map(([k, s]) => k + ' ' + fmtUtc(s.ts) + (s.block ? ' #' + s.block : '')).join(' ｜ ');
+  const value = name => factors.find(f => f.name === name)?.value.split(' · ')[0] ?? '—';
+  $('indexCoverage').textContent = value('本息覆盖率');
+  $('indexPrice').textContent = value('GHO 市价');
+  $('indexCash').textContent = value('公开 GSM 可兑上限');
+  $('indexFactors').innerHTML = factors.map(f =>
+    `<div>${esc(f.name)}<span>${esc(f.value)}</span><b>${f.score} 分</b></div>`).join('');
+}
+
+// Cross-chain reads run once per build, never once per visitor.
+async function refreshGho() {
+  try {
+    const response = await fetch('data/gho.json', { cache: 'no-cache', signal: AbortSignal.timeout(6000) });
+    if (!response.ok) return;
+    const sample = await response.json();
+    for (const k of ['market', 'eth', 'arb', 'monad', 'plasma']) {
+      if (Number.isSafeInteger(sample[k]?.ts) && sample[k].ts >= (gho[k]?.ts || 0)) gho[k] = sample[k];
+    }
+    if (state?.head) renderIndex();
+  } catch { /* keep the original timestamps and let the freshness check expire them */ }
+}
+
 function renderRisks() {
   const rs = state.risks || [];
   $('riskScan').textContent = `已扫描至区块 #${cnt(state.cursor)}`;
@@ -492,7 +611,7 @@ function render() {
   for (const c of charts) c.draw();
   const m = metrics(state, range);
   $('flowNote').textContent = `${rows[0]?.day || ''} 至 ${rows.at(-1)?.day || ''} · 存入 ${cnt(m.depN)} 笔 / 提款 ${cnt(m.wdN)} 笔`;
-  renderAssets(rows); renderTable(rows); renderRisks(); renderStatus();
+  renderAssets(rows); renderTable(rows); renderIndex(); renderRisks(); renderStatus();
 }
 
 // ---------- sync orchestration ----------
@@ -500,6 +619,7 @@ async function refresh(manual = false) {
   if (syncing) return;
   syncing = { text: '同步中…' }; renderStatus();
   const before = state; const rpc = new Rpc();
+  if ($('embedded').textContent !== 'null') void refreshGho();
   try {
     if (!base) base = await fetchSnapshot();
     const next = await sync(base, { rpc, onProgress: (p) => {
@@ -507,7 +627,7 @@ async function refresh(manual = false) {
       syncing.text = pct !== null ? `补齐历史 ${pct}%` : '同步新区块…';
       $('bar').style.width = (100 * p.done / p.total) + '%'; renderStatus();
     } });
-    try { live = await liveStatus(rpc); } catch {}
+    try { live = await liveStatus(rpc, next.head); } catch {}
     state = base = next; lastError = null;
     baseline = before; baselineLabel = '刷新前'; firstFlash = true;
     await save(KEY, state);
@@ -538,11 +658,13 @@ async function fetchSnapshot() {
 
 async function boot() {
   const embedded = readEmbedded();
-  if (embedded) { state = embedded.state; live = embedded.live || {}; render(); }
+  if (embedded) { state = embedded.state; live = embedded.live || {}; gho = embedded.gho || {}; render(); }
   cached = usable(await load(KEY));
   // The full snapshot is only worth downloading when this browser holds nothing as recent as the page itself.
-  if (cached && cached.cursor >= (state?.cursor ?? 0)) state = base = cached;
-  else if (!embedded) { base = await fetchSnapshot(); if (cached && cached.cursor > base.cursor) base = cached; state = base; }
+  if (cached && cached.cursor >= (state?.cursor ?? 0)) {
+    base = cached;
+    if (!embedded) state = cached; // keep embedded figures and status on one block until sync completes
+  } else if (!embedded) { base = await fetchSnapshot(); state = base; }
   if (state.head) { firstFlash = false; render(); }
   else { $('kpis').innerHTML = '<div class="note">首次补齐历史数据中，请稍候…</div>'; renderStatus(); }
   await refresh();
@@ -563,6 +685,7 @@ function tick() {
   $('countdown').textContent = `${Math.floor(s / 60)}:${pad2(s % 60)} 后刷新`;
   if (s <= 0 && !document.hidden) refresh();
 }
+setInterval(() => { if (state?.head) renderIndex(); }, 15000);
 setInterval(() => { tick(); if (state?.head && !syncing) $('syncedAt').textContent = `${fmtLocal(state.head.syncedAt)} · ${ago(state.head.syncedAt)}`; }, 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && auto.checked && Date.now() >= nextAt) refresh(); });
 $('shareBtn').addEventListener('click', async () => {

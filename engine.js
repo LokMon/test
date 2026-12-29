@@ -206,7 +206,7 @@ export class Rpc {
     if (!b) throw Object.assign(new Error('block not found'), { kind: 'node' });
     return { number: hexToNum(b.number), ts: hexToNum(b.timestamp) };
   }
-  async ethCall(to, data) { return this.call('eth_call', [{ to, data }, 'latest']); }
+  async ethCall(to, data, tag = 'latest') { return this.call('eth_call', [{ to, data }, tag]); }
   async logs(filter, from, to) {
     try {
       const r = await this.call('eth_getLogs', [{ ...filter, fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16) }]);
@@ -524,25 +524,168 @@ export async function sync(prevState, { rpc = new Rpc(), onProgress = () => {}, 
 }
 
 // ---------- live on-chain status (best effort) ----------
-export async function liveStatus(rpc = new Rpc()) {
-  const out = {};
+export async function liveStatus(rpc = new Rpc(), head) {
+  const out = { block: head?.block };
+  const read = async (to, data, size = 1) => {
+    const hex = await rpc.ethCall(to, data, head ? '0x' + head.block.toString(16) : 'latest');
+    if (!/^0x[0-9a-f]+$/i.test(hex) || hex.length !== size * 64 + 2) throw Error('invalid eth_call response');
+    return hex;
+  };
   try {
-    const r = await rpc.ethCall(A.withdrawalPolicy, '0xa5665ecc');
+    const r = await read(A.withdrawalPolicy, '0xa5665ecc', 4);
     const cap = wordBig(r, 0), rate = wordBig(r, 1), consumed = wordBig(r, 2), last = Number(wordBig(r, 3));
-    const now = BigInt(Math.floor(Date.now() / 1000));
+    const now = BigInt(head?.ts ?? Math.floor(Date.now() / 1000));
+    if (last > now || consumed > cap) throw Error('invalid bucket');
     let used = consumed; const refill = rate * (now - BigInt(last)); used = used > refill ? used - refill : 0n;
     out.bucket = { capacity: cap, refillRate: rate, available: cap > used ? cap - used : 0n, unlimited: cap >= (1n << 127n) };
   } catch {}
   try {
     const targets = [A.vault, A.withdrawalPolicy, A.fundsHandler, A.custody, A.iouTokenManager, A.transferHelper];
-    const res = await Promise.all(targets.map((t) => rpc.ethCall(A.accessManager, '0xa166aa89' + pad(t).slice(2)).then((x) => BigInt(x) !== 0n)));
-    out.closed = targets.filter((_, i) => res[i]).map(label);
+    const res = await Promise.allSettled(targets.map(t => read(A.accessManager, '0xa166aa89' + pad(t).slice(2))));
+    const closed = targets.filter((_, i) => res[i].status === 'fulfilled' && BigInt(res[i].value) === 1n);
+    const complete = res.every(r => r.status === 'fulfilled' && BigInt(r.value) <= 1n);
+    if (complete || closed.length) out.closed = closed.map(label);
+    if (!complete && closed.length) out.partialClosed = true;
   } catch {}
   try {
-    const r = await rpc.ethCall(A.policyRegistry, '0xa3f685f9' + '0b31c7380981f7a065b16980994765a46c7c2446175bc97b41109919817f1ca2');
+    const r = await read(A.policyRegistry, '0xa3f685f9' + '0b31c7380981f7a065b16980994765a46c7c2446175bc97b41109919817f1ca2');
     out.policyOk = wordAddr(r, 0) === A.withdrawalPolicy;
   } catch {}
+  try {
+    const gho = '0x7dff72693f6a4149b17e7c6314655f6a9f7c8b33';
+    const [assets, obligations, deposited, supply, units] = await Promise.all([
+      read(A.vault, '0x022f3159'), read(A.vault, '0x1c420aaa'), read(A.vault, '0xd49cfaa3'),
+      read(A.vault, '0x18160ddd'), read(A.custody, '0xfdab0f00' + pad(gho).slice(2)),
+    ]);
+    // Obligations include circulating IOUs, which no longer count as original deposits.
+    if (BigInt(supply) <= BigInt(obligations) && BigInt(deposited) <= BigInt(supply)) {
+      out.vault = { assets: rayToUsd(assets), obligations: rayToUsd(obligations),
+        principal: rayToUsd(BigInt(deposited) + BigInt(obligations) - BigInt(supply)), gho: toUsd(units, 18) };
+    }
+  } catch { /* mark unavailable in riskIndex */ }
   return out;
+}
+
+// Derived view only. Never written into newState, seen, risks or the historical snapshot.
+export const INDEX_TTL = 30 * 60;
+export const INDEX_LEVELS = ['平稳', '关注', '偏高', '高危'];
+const indexBands = {
+  peg: [[0.98, 95], [0.99, 75], [0.995, 50], [0.997, 25], [1, 0]],
+  coverage: [[0.995, 85], [1, 50], [1.001, 25], [1.005, 0]],
+  exposure: [[0, 0], [0.75, 20], [1, 35]],
+  liquidity: [[0, 95], [50e6, 75], [80e6, 25], [120e6, 0]],
+  exits: [[0, 95], [0.25, 75], [0.4, 50], [0.5, 25], [0.75, 0]],
+  hf: [[1, 75], [1.01, 60], [1.03, 35], [1.05, 25], [1.15, 0]],
+  available: [[0, 70], [0.1, 50], [0.25, 25], [0.6, 0]],
+  outflow: [[0, 0], [0.02, 25], [0.05, 50], [0.10, 75], [0.20, 95]],
+};
+function band(name, value) {
+  const points = indexBands[name];
+  if (value <= points[0][0]) return points[0][1];
+  for (let i = 1; i < points.length; i++) {
+    const [x, y] = points[i], [x0, y0] = points[i - 1];
+    if (value <= x) return Math.round(y0 + (value - x0) * (y - y0) / (x - x0));
+  }
+  return points.at(-1)[1];
+}
+
+export function riskIndex(state, live = {}, gho = {}, now = Math.floor(Date.now() / 1000)) {
+  const factors = [], missing = [];
+  const valid = x => Number.isFinite(x) && x >= 0;
+  const fresh = ts => Number.isSafeInteger(ts) && ts > 0 && ts <= now + 120 && now - ts <= INDEX_TTL;
+  const add = (name, score, value) => factors.push({ name, score, value });
+  const pct = x => (100 * x).toFixed(2) + '%';
+  const money = x => x >= 1e8 ? '$' + (x / 1e8).toFixed(2) + ' 亿' : '$' + (x / 1e4).toFixed(1) + ' 万';
+  const head = state?.head;
+  const arbOk = fresh(head?.ts) && Number.isSafeInteger(head.block) && live.block === head.block;
+  const v = arbOk ? live.vault : null;
+  const eth = fresh(gho.eth?.ts) ? gho.eth : null;
+  const market = fresh(gho.market?.ts) ? gho.market.usd : null;
+  const pegOk = valid(market) && market > 0;
+  if (pegOk) add('GHO 市价', band('peg', market), '$' + market.toFixed(5));
+  else missing.push('GHO 报价');
+
+  if (!arbOk) missing.push('Arbitrum 区块');
+  if (v && [v.assets, v.obligations, v.principal].every(valid) && v.obligations > 0 && v.principal <= v.obligations) {
+    const ratio = v.assets / v.obligations;
+    const deficit = v.assets < v.principal;
+    add('本息覆盖率', deficit ? 100 : band('coverage', ratio),
+      pct(ratio) + (deficit ? ' · 本金及 IOU 有缺口' : ''));
+    if (eth && valid(eth.gho) && valid(v.gho) && v.assets > 0) {
+      const units = eth.gho + v.gho;
+      const share = units / v.assets; // face value concentration, not a synchronized NAV
+      add('GHO 名义敞口', band('exposure', share), pct(share));
+    } else missing.push('GHO 敞口');
+    if (state.days && Object.keys(state.days).length) {
+      let net = 0;
+      for (let i = 0; i < 3; i++) {
+        const row = state.days[utcDay(head.ts - i * 86400)];
+        if (row) net += row.wd - row.dep;
+      }
+      if (Number.isFinite(net)) add('近三日净流出 / 本息', band('outflow', net / v.obligations), pct(Math.max(0, net) / v.obligations));
+      else missing.push('资金流');
+    } else missing.push('资金流');
+  } else missing.push('金库资产负债');
+
+  let liquidity = 0, complete = true, frozen = 0;
+  for (const [net, count] of [['eth', 2], ['arb', 1], ['monad', 1], ['plasma', 1]]) {
+    const block = gho[net];
+    if (!fresh(block?.ts) || !Array.isArray(block.gsms) || block.gsms.length !== count ||
+        !block.gsms.every(g => g && valid(g.used) && valid(g.cash) && typeof g.open === 'boolean')) {
+      complete = false;
+      missing.push('GSM · ' + net);
+      continue;
+    }
+    for (const g of block.gsms) {
+      if (g.open) liquidity += Math.min(g.used, g.cash);
+      else frozen++;
+    }
+  }
+  if (complete) {
+    add('公开 GSM 可兑上限', band('liquidity', liquidity), money(liquidity));
+    if (valid(eth?.savings) && eth.savings > 0) {
+      const ratio = liquidity / eth.savings;
+      add('可兑上限 / sGHO', band('exits', ratio), pct(ratio));
+    } else missing.push('sGHO 规模');
+  }
+  if (frozen) add('兑换暂停', frozen > 1 ? 85 : 55, frozen + ' 个 GSM');
+  if (eth && valid(eth.hf) && valid(eth.debt)) {
+    // A repaid or tiny position should not dominate a system-wide index.
+    const score = Math.round(band('hf', eth.hf) * Math.min(1, eth.debt / 1e6));
+    add('Horizon 样本 HF', score, eth.debt ? eth.hf.toFixed(4) + ' · ' + money(eth.debt) : '已无 GHO 债务');
+  } else missing.push('Horizon 样本');
+
+  if (arbOk) {
+    const b = live.bucket;
+    if (b && [b.capacity, b.available, b.refillRate].every(n => typeof n === 'bigint' && n >= 0n) && b.available <= b.capacity) {
+      const left = b.capacity ? Number(b.available) / Number(b.capacity) : 0;
+      if (b.unlimited) add('即时赎回额度', 0, '不限额');
+      else if (!b.capacity || !b.refillRate) add('即时赎回额度', 95, !b.capacity ? '容量归零' : '补充速率归零');
+      else add('即时赎回额度', band('available', left), '剩余 ' + pct(left));
+    } else missing.push('赎回额度');
+    if (live.partialClosed || !Array.isArray(live.closed) || typeof live.policyOk !== 'boolean') missing.push('权限或策略');
+    if (live.closed?.length) add('提款相关合约', 100, '存在关闭项');
+    if (live.policyOk === false) add('提款执行策略', 85, '地址变化');
+    if (live.policyOk && live.closed?.length === 0) add('提款权限与策略', 0, '未见变化');
+  }
+  if (fresh(head?.ts) && Array.isArray(state.risks)) {
+    let severity = 0, count = 0;
+    for (const r of state.risks) {
+      if (!Number.isSafeInteger(r?.ts) || !['mid', 'high'].includes(r.sev)) {
+        if (!missing.includes('事件字段')) missing.push('事件字段');
+        continue;
+      }
+      if (r.ts < now - 86400 && !(r.type === 'sched' && r.when >= now)) continue;
+      severity = Math.max(severity, r.sev === 'high' ? 80 : 40);
+      count++;
+    }
+    add('近期风险事件', severity, count + ' 条');
+  } else missing.push('事件扫描');
+  factors.sort((a, b) => b.score - a.score);
+  const peak = factors[0]?.score ?? 0;
+  // Never convert missing inputs to a zero. Preserve independently verified alerts.
+  const score = missing.length && peak < 25 ? null : peak;
+  return { score, level: score === null ? null : Math.min(3, Math.floor(score / 25)), factors, missing };
 }
 
 // ---------- derived series for the UI ----------

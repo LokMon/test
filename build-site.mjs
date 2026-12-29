@@ -1,6 +1,7 @@
 // Builds the published site into _site/: syncs the chain, then writes the dashboard data into index.html.
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { sync, newState, Rpc, liveStatus } from './engine.js';
+import { collectGho } from './gho.mjs';
 
 const LIVE = 'https://lokmon.github.io/test/data/snapshot.json';
 const OUT = '_site';
@@ -33,11 +34,11 @@ if (error) {
   if (age > MAX_STALE_S) throw error;
   console.log(`::warning::sync failed (${error.message}); republishing data from ${age}s ago`);
 }
-const live = await liveStatus(rpc);
+const [live, gho] = await Promise.all([liveStatus(rpc, state.head), collectGho()]);
 
 // The address list is most of the snapshot and is only needed for syncing, so the page itself goes without it.
 const { addr, ...view } = state;
-const json = JSON.stringify({ state: view, live }, (_, v) => (typeof v === 'bigint' ? String(v) : v)).replace(/</g, '\\u003c');
+const json = JSON.stringify({ state: view, live, gho }, (_, v) => (typeof v === 'bigint' ? String(v) : v)).replace(/</g, '\\u003c');
 const engine = readFileSync('engine.js', 'utf8').replace(/^export \{.*\};?\s*$/gm, '').replace(/^export /gm, '');
 let html = readFileSync('index.html', 'utf8');
 const put = (from, to) => { if (html.split(from).length !== 2) throw new Error(`template marker not found once: ${from}`); html = html.replace(from, () => to); };
@@ -47,5 +48,6 @@ put(html.match(/^import \{.*\} from '\.\/engine\.js';$/m)?.[0] ?? 'engine import
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(`${OUT}/data`, { recursive: true });
 writeFileSync(`${OUT}/index.html`, html);
+writeFileSync(`${OUT}/data/gho.json`, JSON.stringify(gho));
 writeFileSync(`${OUT}/data/snapshot.json`, JSON.stringify(state));
 console.log(`block ${state.cursor}, ${age}s old, +${state.cursor - base.cursor} blocks, html ${html.length}B`, state.totals);
